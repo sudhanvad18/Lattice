@@ -10,6 +10,9 @@ get committed to repos, published to wikis, or saved as documentation.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import structlog
 
 from lattice.agents.base import BaseAgent
@@ -58,30 +61,52 @@ Output the document content directly. Do NOT wrap in JSON."""
         # repair evidence from a prior rejection isn't buried below the stale
         # original research.
         research_artifacts = state.get_artifacts_by_type("research")
-        citation_aliases = {}
+        citation_aliases: dict[str, str] = {}
         if not research_artifacts:
             logger.warning("writer_no_research", task=task[:50])
             # Still attempt to write, but note the lack of research
             context = "No research artifacts available. Generate based on task description alone."
         else:
             ordered = list(reversed(research_artifacts))
+            # Build an alias map up-front so UUIDs anywhere in the context
+            # (research brief body, previous draft, excerpts) can be rewritten
+            # to a single short [Sn] form. Mixing UUIDs with [Sn] confused the
+            # writer into using a random UUID as a file prefix.
+            if implementation_brief(task):
+                # Cap the number of evidence rows and keep code before prose
+                # so a small writer model doesn't stall on a huge context.
+                evidence_rows = [(ev, art) for art in ordered
+                                 for ev in art.metadata.get("evidence", [])]
+                evidence_rows.sort(key=lambda row: 0 if row[0].get("doc_type") == "code" else 1)
+                seen_ids: set[str] = set()
+                for ev, _ in evidence_rows:
+                    if ev["id"] in seen_ids or len(citation_aliases) >= 6:
+                        continue
+                    seen_ids.add(ev["id"])
+                    citation_aliases[f"S{len(citation_aliases) + 1}"] = ev["id"]
+            alias_by_source_id = {source_id: key for key, source_id in citation_aliases.items()}
+
+            def alias(text: str) -> str:
+                for source_id, key in alias_by_source_id.items():
+                    text = text.replace(f"[{source_id}]", f"[{key}]")
+                return text
+
             context_parts = ["## Research Findings\n"]
             for i, art in enumerate(ordered):
                 label = "Latest research (use these passages first)" if i == 0 else f"Research Brief {i}"
                 context_parts.append(f"### {label} (confidence: {art.confidence:.2f})")
-                context_parts.append(art.content)
+                context_parts.append(alias(art.content) if citation_aliases else art.content)
                 if implementation_brief(task):
                     context_parts.append("Retrieved source excerpts (cite the bracketed labels):")
                     for evidence in art.metadata.get("evidence", []):
-                        key = f"S{len(citation_aliases) + 1}"
-                        citation_aliases[key] = evidence["id"]
-                        context_parts.append(f"[{key}] {evidence['source']}\n{evidence['excerpt']}")
+                        key = alias_by_source_id.get(evidence["id"])
+                        if key:
+                            context_parts.append(f"[{key}] {evidence['source']}\n{evidence['excerpt']}")
             if implementation_brief(task) and citation_aliases:
-                # Explicit cheat sheet: pair each retrieved file with its label
-                # and the real source_id to write into the brief.
+                # Explicit cheat sheet: pair each retrieved file with its label.
                 evidence_by_id = {ev["id"]: ev for art in ordered
                                   for ev in art.metadata.get("evidence", [])}
-                context_parts.append("\n## Files you may cite (use the exact bracket label)")
+                context_parts.append("\n## Files you may cite (use ONLY these bracket labels)")
                 for key, source_id in citation_aliases.items():
                     source = evidence_by_id.get(source_id, {}).get("source")
                     if source:
@@ -101,8 +126,12 @@ Output the document content directly. Do NOT wrap in JSON."""
 
         query = subtask.description if subtask else task
         if latest_rejection and previous_draft:
+            prior_body = previous_draft.content
+            if citation_aliases:
+                for source_id, key in alias_by_source_id.items():
+                    prior_body = prior_body.replace(f"[{source_id}]", f"[{key}]")
             context += "\n\n## Previous Draft (to revise)\n"
-            context += previous_draft.content
+            context += prior_body
             context += "\n\n## Reviewer Feedback on That Draft\n"
             context += f"Issues: {'; '.join(latest_rejection.issues)}\n"
             context += f"Suggestions: {'; '.join(latest_rejection.suggestions)}\n"
@@ -122,7 +151,9 @@ Output the document content directly. Do NOT wrap in JSON."""
         if implementation_brief(task):
             user_msg += (
                 "\nDeliver a short implementation briefing. Name the target, limitation and chosen "
-                "approach. Use an exact existing filename and its bracketed source label, e.g. [S1]. "
+                "approach. After every filename reference, include the matching label in square "
+                "brackets exactly as shown in 'Files you may cite', e.g. `./iclicker/join.ts [S1]`. "
+                "Do not invent new labels, do not use parentheses, and do not omit the brackets. "
                 "Describe the existing caller, proposed change, sample input and expected output. "
                 "Include a complete fenced, language-labelled PoC in the target's language with "
                 "representative values and a check for the expected result. Label verification "
@@ -130,8 +161,40 @@ Output the document content directly. Do NOT wrap in JSON."""
             )
         result = await self._call_llm(user_msg, context=context)
         content = result.content
-        for label, source_id in citation_aliases.items():
-            content = content.replace(f"[{label}]", f"[{source_id}]")
+        if citation_aliases:
+            # Accept the three common ways a weaker model might cite the alias:
+            # [S1], (S1), or `S1` as a bare token. Rewrite each to the real UUID.
+            for label, source_id in citation_aliases.items():
+                pattern = re.compile(
+                    rf"[\[\(`]{label}[\]\)`]|(?<![A-Za-z0-9]){label}(?![A-Za-z0-9])",
+                )
+                content = pattern.sub(f"[{source_id}]", content)
+            # Small writer models can grasp "cite this file" but not the exact
+            # bracket format. If a file from the cheat sheet is clearly named
+            # in prose and no citation was added, append one on first mention.
+            evidence_by_id = {ev["id"]: ev for art in research_artifacts
+                              for ev in art.metadata.get("evidence", [])}
+            for label, source_id in citation_aliases.items():
+                if f"[{source_id}]" in content:
+                    continue
+                source = evidence_by_id.get(source_id, {}).get("source")
+                if not source:
+                    continue
+                leaf = Path(source).name
+                # Only inject if the leaf appears outside a code fence — citing
+                # inside a fenced code block would corrupt the example.
+                # Allow path separators before the leaf (e.g. "./iclicker/join.ts")
+                # but reject when it is part of a longer identifier like "my_join.ts".
+                match = re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(leaf)}(?![A-Za-z0-9_.-])",
+                                  content)
+                if not match:
+                    continue
+                before, after = content[:match.end()], content[match.end():]
+                # Skip if the leaf appears only inside a fenced block (odd
+                # number of ``` markers before the match means we're inside).
+                if before.count("```") % 2 == 1:
+                    continue
+                content = f"{before} [{source_id}]{after}"
 
         # Collect citations from research that informed this document
         citations = []

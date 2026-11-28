@@ -112,6 +112,14 @@ Be thorough but concise. Return only the requested JSON."""
 
         if self._vector_store:
             vs_results = self._vector_store.search(query, top_k=self._top_k)
+            # Long task descriptions dilute the embedding and bury files the
+            # user named by path. Force those files into retrieval regardless
+            # of similarity rank.
+            named_hits = self._retrieve_named_sources(task, query)
+            if named_hits:
+                seen = {hit.chunk_id for hit in named_hits}
+                vs_results = named_hits + [h for h in vs_results if h.chunk_id not in seen]
+                vs_results = vs_results[:self._top_k]
             # Generic design requests often retrieve implementation fragments
             # without the project's purpose. Anchor those requests in its README.
             if implementation_brief(task) or any(word in task.casefold() for word in (
@@ -153,7 +161,7 @@ Be thorough but concise. Return only the requested JSON."""
                         f"[{chunk_id}] Source: {source} (relevance: {similarity:.2f})\n{content}\n"
                     )
                     citations.append(chunk_id)
-                    evidence.append({"id": chunk_id, "source": source, "excerpt": content[:700],
+                    evidence.append({"id": chunk_id, "source": source, "excerpt": content[:350],
                                      "kind": "project", "doc_type": metadata.get("doc_type")})
 
         if self._kg_backend:
@@ -184,7 +192,7 @@ Be thorough but concise. Return only the requested JSON."""
                     for source_id in ids:
                         citations.append(source_id)
                         evidence.append({"id": source_id, "source": tr.metadata.get("source", tr.tool_name),
-                                         "excerpt": tr.metadata.get("passage", tr.content)[:700],
+                                         "excerpt": tr.metadata.get("passage", tr.content)[:350],
                                          "kind": "tool"})
         else:
             result = await self._call_llm(
@@ -235,6 +243,53 @@ Be thorough but concise. Return only the requested JSON."""
         )
         return state
 
+    # Matches path-like tokens the user may have typed: "iclicker/join",
+    # "src/auth/duo-mfa.ts", "notify/session-watcher". Needs at least one
+    # slash and a leaf that starts with a letter so we don't pick up URLs
+    # or regex-y nonsense.
+    _PATH_TOKEN = re.compile(r"(?:[A-Za-z0-9_.-]+/)+[A-Za-z][A-Za-z0-9_.-]*")
+
+    def _retrieve_named_sources(self, task: str, query: str):
+        """Force-retrieve files the task names by path, outside of similarity rank."""
+        tokens = {match.group(0).rstrip(".,;:)]")
+                  for match in self._PATH_TOKEN.finditer(task)}
+        if not tokens:
+            return []
+        counts = getattr(self._vector_store, "source_counts", lambda: {})()
+        if not counts:
+            return []
+        picked: dict[str, int] = {}
+        for token in tokens:
+            needle = token.casefold()
+            # Prefer sources whose path contains the exact token; fall back to
+            # the file leaf if the user omitted the directory prefix.
+            matches = sorted(
+                (source for source in counts
+                 if isinstance(source, str) and needle in source.casefold()),
+                key=lambda source: (len(source), source),
+            )
+            if not matches:
+                leaf = Path(token).name.casefold()
+                matches = sorted(
+                    (source for source in counts
+                     if isinstance(source, str) and Path(source).name.casefold() == leaf),
+                    key=lambda source: (len(source), source),
+                )
+            if matches:
+                picked.setdefault(matches[0], 0)
+        if not picked:
+            return []
+        hits = []
+        seen: set[str] = set()
+        for source in picked:
+            # Pull the two best chunks per named file using the task as query
+            # so we surface the most relevant parts, not just the first chunk.
+            for hit in self._vector_store.search(query, top_k=2, filter_source=source):
+                if hit.chunk_id not in seen:
+                    seen.add(hit.chunk_id)
+                    hits.append(hit)
+        return hits
+
     def lookup_review_evidence(self, state: AgentState, feedback: str) -> Artifact | None:
         """Retrieve additional repository evidence for a specific review concern."""
         if not self._vector_store:
@@ -242,7 +297,7 @@ Be thorough but concise. Return only the requested JSON."""
         previous = {item for art in state.get_artifacts_by_type("research") for item in art.citations}
         hits = self._vector_store.search(feedback[:1200], top_k=min(4, self._top_k))
         evidence = [{"id": hit.chunk_id, "source": hit.metadata.get("source", "unknown"),
-                     "excerpt": hit.content[:700], "kind": "project",
+                     "excerpt": hit.content[:350], "kind": "project",
                      "doc_type": hit.metadata.get("doc_type")}
                     for hit in hits if hit.chunk_id not in previous]
         if not evidence:

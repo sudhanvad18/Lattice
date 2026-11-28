@@ -572,6 +572,93 @@ async def test_feature_research_anchors_project_purpose_in_readme():
     assert set(state.artifacts[0].citations) == {"overview", "implementation"}
 
 
+async def test_named_source_is_pulled_even_when_similarity_buries_it():
+    from lattice.retrieval.vector_store import SearchResult
+
+    join_hit = SearchResult("join-1", "export function join(){}",
+                            {"source": "/repo/src/iclicker/join.ts", "doc_type": "code"}, 0.4)
+    other = SearchResult("other-1", "// unrelated",
+                         {"source": "/repo/src/types.ts", "doc_type": "code"}, 0.9)
+
+    class Store:
+        def __init__(self):
+            self.filter_calls = []
+
+        def source_counts(self):
+            return {"/repo/src/iclicker/join.ts": 3, "/repo/src/types.ts": 2,
+                    "/repo/README.md": 1}
+
+        def search(self, query, top_k=8, filter_source=None, filter_doc_type=None):
+            self.filter_calls.append((filter_source, filter_doc_type))
+            if filter_source == "/repo/src/iclicker/join.ts":
+                return [join_hit]
+            if filter_source:
+                return []
+            return [other] * 8  # similarity-ranked results drown out the target
+
+    store = Store()
+    state = await ResearcherAgent(MockProvider(), vector_store=store, top_k=3).execute(
+        AgentState(original_task="Extend the iclicker/join module with a dry-run flag"),
+    )
+    prompt = state.artifacts[0].metadata["evidence"]
+    sources = [row["source"] for row in prompt]
+    assert "/repo/src/iclicker/join.ts" in sources
+    assert ("/repo/src/iclicker/join.ts", None) in store.filter_calls
+
+
+async def test_named_source_falls_back_to_file_leaf():
+    from lattice.retrieval.vector_store import SearchResult
+
+    totp_hit = SearchResult("totp-1", "x",
+                            {"source": "/repo/src/auth/totp-store.ts", "doc_type": "code"}, 0.3)
+
+    class Store:
+        def source_counts(self):
+            return {"/repo/src/auth/totp-store.ts": 2}
+
+        def search(self, query, top_k=8, filter_source=None, filter_doc_type=None):
+            if filter_source == "/repo/src/auth/totp-store.ts":
+                return [totp_hit]
+            return []
+
+    state = await ResearcherAgent(MockProvider(), vector_store=Store(), top_k=3).execute(
+        # User typed "auth/totp-store.ts" — not the full repo-relative path.
+        AgentState(original_task="Extend auth/totp-store.ts to persist the window to disk"),
+    )
+    sources = [row["source"] for row in state.artifacts[0].metadata["evidence"]]
+    assert "/repo/src/auth/totp-store.ts" in sources
+
+
+async def test_writer_appends_citation_when_cheat_sheet_file_is_named():
+    """A small writer may name the file correctly but forget the [S1] bracket.
+
+    The post-processor should append the real source_id on first mention."""
+    research = Artifact(
+        artifact_type="research",
+        content='{"summary":"iclicker join module","sources":[{"id":"uuid-join","relevance":"target"}]}',
+        source_agent=AgentRole.RESEARCHER,
+        citations=["uuid-join"],
+        metadata={"evidence": [
+            {"id": "uuid-join", "source": "/repo/src/iclicker/join.ts",
+             "excerpt": "export function join(){}", "kind": "project", "doc_type": "code"},
+        ]},
+    )
+    draft = ("### Brief\nTarget: extend `./iclicker/join.ts` with a dry-run flag.\n"
+             "```typescript\nimport { join } from './iclicker/join';\n```\n")
+    provider = MockProvider(responses=[draft])
+    agent = WriterAgent(provider=provider)
+    state = AgentState(original_task="Write a brief with POC for the iclicker/join module")
+    state.artifacts.append(research)
+    state = await agent.execute(state)
+    doc = state.get_artifacts_by_type("document")[-1].content
+    # Citation appears exactly once in prose, not inside the fenced block.
+    assert "[uuid-join]" in doc
+    fence_segments = doc.split("```")
+    # Even-indexed segments are prose; odd-indexed are code fences.
+    for segment in fence_segments[1::2]:
+        assert "[uuid-join]" not in segment
+
+
 async def test_long_plan_stops_at_dispatch_budget():
     plan = {"subtasks": [{"description": f"Section {i}", "assigned_to": "writer"}
                          for i in range(13)]}
