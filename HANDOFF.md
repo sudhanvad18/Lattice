@@ -4,7 +4,7 @@ Living status note shared by every agent working on this repo (Cursor, Codex, Cl
 Grok). Read this first, then `AGENTS.md` for the working rules. Whoever changes the state of the
 project updates the relevant section here in the same PR.
 
-Last updated: 2026-11-26 by Codex (temporary local orchestrator while Cursor is usage-limited).
+Last updated: 2026-11-28 by Cursor (local orchestrator, back from the usage limit).
 
 ## What Lattice is
 
@@ -19,62 +19,64 @@ agent team over it. Core pieces, all under `packages/`:
   nodes, and surprising cross-community links.
 - `core/lattice/retrieval`: ChromaDB vector store, hybrid retrieval, cross-encoder reranking.
 - `core/lattice/agents`: LangGraph orchestrator with planner, researcher, writer, reviewer, and
-  code agents; review/revise loop capped by `max_iterations`.
+  code agents. "PoC + briefing" tasks use a fixed research-then-write plan, revise the previous
+  draft, and stop after `max_revisions` (default 2) with unresolved concerns attached. Optional
+  `LATTICE_WRITER_MODEL` routes only the writer. Optional OpenClaw web tools stay off unless
+  `LATTICE_OPENCLAW_GATEWAY_URL` is set.
 - `core/lattice/guardrails`: three-tier checks on artifacts (grounding against the KG, etc.).
-- `core/lattice/evaluation`: benchmark engine and built-in tasks; results saved by `lattice eval`.
+- `core/lattice/evaluation`: benchmark tasks generated from the active knowledge base;
+  `lattice eval` saves `<data-dir>/eval/latest.json`. `--demo` / `--task` keep the old generic tasks.
 - `core/lattice/cli.py`: `lattice ingest | stats | search | graph | run | eval | serve | reset`.
-- `api/lattice_api`: FastAPI app (`/tasks`, `/kg/*`, `/eval/results`, `/health`, websocket).
-- `dashboard`: Next.js 16 + Tailwind v4 UI. Task submission, history, knowledge graph (3D/2D
-  `react-force-graph` view with community colours, hub sizing, focus mode, insights panel), and
-  evaluations.
-- `mcp`: MCP server exposing Lattice tools.
+- `api/lattice_api`: FastAPI app. `/tasks`, `/kb/*`, `/kg/*`, `/chat`, `/chat/stream`, `/eval/*`,
+  `/health`, and the activity and per-task websockets. One process-owned knowledge base.
+- `dashboard`: Next.js 16 + Tailwind v4. Views: Knowledge Base, Ask (Answer or Agent team),
+  Activity, Graph (3D/2D `react-force-graph`), Evaluations, History. Ask persists in
+  `localStorage` and stays mounted across sidebar switches.
+- `mcp`: MCP server exposing Lattice tools. Pins `mcp==1.30.0`; 2.x is still open.
 
 Quick start: `python examples/mock_workflow.py` runs the real orchestrator with scripted model
-responses (no model, no network). For the knowledge base: `lattice ingest examples/aerospace &&
-lattice serve`, then `npm run dev` in `packages/dashboard`. Owner-facing docs: `README.md`,
-`docs/development.md`, `docs/demo.md`. Tests: `scripts/test.sh -q` (405 passed, 1 skipped on 2026-11-24; the
-skipped test needs a live Neo4j via `LATTICE_TEST_NEO4J_URI/USER/PASSWORD`).
+responses (no model, no network). For the product: `ollama serve`, `lattice ingest <path>`,
+`lattice serve`, then `npm run dev` in `packages/dashboard` (port 3000, or 3001 if 3000 is taken).
+Owner-facing docs: `README.md`, `docs/development.md`, `docs/demo.md`. Tests: `scripts/test.sh -q`.
+Last reported on `78ab664`: 479 passed, 1 skipped. The skip needs a live Neo4j via
+`LATTICE_TEST_NEO4J_URI` / `USER` / `PASSWORD`. This docs refresh did not re-run the suite.
 
 ## State of the repo
 
-- `main` at `b74260e` is pushed to GitHub; local and `origin/main` agree. The nine local KB
-  integration commits were pushed on 2026-11-24 with owner authorization.
-- KB integration wave is complete: one process-owned KB, `/kb/status|ingest|reset`, structured
-  provider errors and health checks, grounded `/chat`, KB-grounded evaluation, and the combined
-  Ask dashboard. Contract: `.ai/contracts-integration.md` (local, gitignored).
-- CI, root-manifest Docker installation fixes, `prometheus-client`, and the security dependency
-  updates have landed. Do not dispatch these again from older backlog notes.
-- Verification at `b74260e`: 405 passed, 1 skipped; dashboard `npx tsc --noEmit` and
-  `npx eslint src` passed. `scripts/test.sh --lint` found no newly added Python files to check;
-  this does not establish that existing lint debt is clean.
-- Live Ollama smoke testing uses a temporary KB at `/private/tmp/lattice-smoke-20261124` and
-  the installed `llama3.2:latest` model. The handoff's older claim that three models were already
-  installed was stale: the model store was empty; only llama3.2 was downloaded this session.
-- Ask streaming: Answer uses `POST /chat/stream` (SSE), with retrieval/model
-  status, immediate text deltas, source metadata and a final cited response. `/chat` remains
-  compatible. Native streaming is implemented for Ollama, Anthropic and OpenAI; custom providers
-  can fall back to generate. Interrupted answers retain partial text with a notice; navigating
-  away cancels the request. Agent-team task execution is unchanged by this Answer-mode feature.
-  Contract: `.ai/contracts-chat-streaming.md`. Tests: 423 passed, 1 skipped; five client stream
-  checks passed; dashboard TypeScript/ESLint passed. Live evidence: `.ai/ask-stream-smoke/`.
-- Ingestion fix: cache keys include source path and content, preventing
-  identical files from sharing chunk IDs/provenance. Default folder ingestion skips dependency
-  and tool-cache directories, including node_modules. Legacy content-only cache entries are
-  ignored and re-parsed without requiring a KB reset. Five regression tests were added;
-  `scripts/test.sh -q`: 410 passed, 1 skipped; no new lint diagnostics relative to HEAD.
-- Retried `/Users/sudhanva/Desktop/tester-automation-main` through the live API: 117 files,
-  301 chunks, 120 entities, four relations; no duplicate-ID failure. The running temporary KB
-  now contains this corpus instead of the earlier aerospace smoke corpus.
-- Smoke evidence and screenshots: `.ai/smoke-20261124/`. Empty-KB gates, ingestion, cited
-  Answer, task execution, and persistence passed functionally. Review correctness failed;
-  see the prioritized backlog below. A one-task evaluation finished and displayed its report
-  (535.8 s, seven iterations, reported pass). These smoke metrics are not a quality benchmark.
+- `main` at `78ab664` matches `origin/main`. Working tree was clean before this docs refresh.
+- Landed since the KB wave (`b74260e`), newest last:
+  - Ingestion cache keys include source path and content. Folder ingest skips dependency and
+    tool-cache directories. Answer streams on `POST /chat/stream`; `POST /chat` stays the
+    non-streaming twin (`26c1e90`).
+  - Agent-team runtime: plans and reviews must be real JSON; a malformed verdict rejects;
+    exhausted budgets fail the task; task id and `created_at` stay stable while polling
+    (`25fcac3`, `62ab06b`, `664bdc0`, `9859a73`).
+  - Ask stays mounted across sidebar switches, persists the thread in `localStorage`, and
+    recovers an agent run from its task id instead of treating a closed socket as success
+    (`4dd1ac1`, `4e65e08`, `eed2bae`).
+  - Research anchors on the README for feature/architecture questions. The writer revises its
+    previous draft. After `max_revisions` rejected reviews the latest draft is delivered with
+    the unresolved concerns attached. "PoC + briefing" tasks skip free-form planning, force
+    named paths into retrieval, rewrite citations to `[S1]`…`[S6]`, and run deterministic
+    checks (real file + citation, fenced example, Python syntax) before the model review
+    (`6a2732d` through `78ab664`).
+- A live rerun of a dry-run CLI task with `qwen2.5-coder:3b` as the writer named real files
+  and symbols and passed the deterministic citation check. The model review still rejected on
+  code-quality concerns (invented API, placeholders). Named-file retrieval still misses some
+  paths in a long prompt. That run is not a quality benchmark.
+- Contracts (gitignored): `.ai/contracts-integration.md`, `.ai/contracts-chat-streaming.md`,
+  `.ai/contracts-ask-runtime.md`. Do not re-dispatch the KB wave, task-runtime, or ask-state.
+- CI, root-manifest Docker installs, `prometheus-client`, and the security bumps are on `main`.
+  Do not dispatch them again from older notes.
+- Smoke notes from 2026-11-24 live under `.ai/smoke-20261124/` and `.ai/ask-stream-smoke/`.
+  The temporary KB used then was `/private/tmp/lattice-smoke-20261124`. Treat those numbers as
+  historical.
 
 ## Who does what
 
 | Agent | Where it runs | Use it for |
 |---|---|---|
-| Codex orchestrator (temporary); Cursor when resumed | Owner's machine | Writes contracts and specs, dispatches Codex/Claude workers, reviews, trial-merges, runs integration tests, and inspects the UI. |
+| Cursor (local) | Owner's machine | Orchestration: contracts, specs, dispatch, review, trial-merge, integration tests, UI. Codex held this role 2026-11-24 through 2026-11-26 while Cursor was usage-limited. |
 | Codex CLI workers | Local git worktrees, sandboxed, no network | Well-specified implementation tasks from `.ai/task-<name>.md`. Default worker. |
 | Claude Code workers | Local git worktrees, tool allowlist, no git/network | Same contract as Codex; better for larger refactors, docs, and tasks needing long reasoning. Dispatch with `task:claude`. |
 | Cursor cloud agents | Remote, own branch, open a PR | Self-contained tasks that need no local services: CI, docs, lint cleanup, tests. |
@@ -98,52 +100,55 @@ Rules that keep agents from colliding:
 
 | Work | Owner | Branch / PR | Notes |
 |---|---|---|---|
-| (no coding workers dispatched) | | | Two lifecycle specs prepared under `.ai/`; see below. |
+| (none) | | | |
 
 ## Open work, highest value first
 
-1. **Review correctness and task lifecycle (Codex spec prepared).** Live Ollama returned a
-   malformed/truncated rejection beginning with `"approved": false`; reviewer fallback approved
-   it because `approve` matches the key `approved`. Fail closed on malformed verdicts and
-   validate booleans. Also fix finalization: iteration exhaustion/rejected review and failed
-   required subtasks must not produce completed. API polling stays pending during execution,
-   and `created_at` is regenerated on each request. Prepared: `.ai/task-task-lifecycle.md`.
-2. **Ask task monitoring (Claude spec prepared).** Inspection: Ask treats normalized completion
-   of any agent step as whole-task completion, and a socket close can mark an unfinished run
-   done. Reconcile against authoritative task state and clean up connections/timers. These
-   disconnect/intermediate-event risks were inspected, not reproduced in the successful task
-   smoke run. Prepared: `.ai/task-ask-lifecycle.md`. File ownership does not overlap item 1.
-3. **Refresh owner-facing docs.** README/development/demo docs predate the KB wave. For example,
-   development.md still describes retrieval-only chat and demo fallback. Document KB-first
-   setup, Ask modes, evaluation, model installation, and ports (dashboard 3001, API 8000).
+Done and not to be re-dispatched: KB integration, ingestion-cache fix, Answer streaming,
+agent-team runtime (malformed JSON fails closed, stable task identity), Ask persistence and
+task recovery, implementation-brief grounding through `78ab664`, and this docs refresh.
+
+1. **Writer model, before any reviewer change.** Set `LATTICE_WRITER_MODEL` (for example
+   `qwen2.5-coder:7b`) and leave the researcher and reviewer on the default local model.
+   The 3B writer's remaining rejections are model-quality ("invented API", placeholders),
+   which a larger writer may clear without loosening the gate. Restart the API after the change.
+2. **Reviewer prompt, only if the larger writer is still right and still rejected.** The
+   deterministic brief checks do not scan symbols. They require a real retrieved filename plus
+   its citation, a fenced example, and valid Python syntax. The "invented API" rejection comes
+   from the model prompt in `reviewer.py`, and only when the task matches `implementation_brief`
+   (both a PoC and a briefing). A later change should allow new declarations the task asked for
+   and still reject calls, imports, and types that the retrieved excerpts do not contain, plus
+   unresolved placeholders. Do not start with an AST symbol diff.
+3. **Re-measure on one corpus before more pipeline changes.** Default ingest skips `.worktrees`,
+   so a repo-root ingest no longer stores stale worker checkouts beside the current files.
+   Reset the knowledge base and ingest the live tree before judging Answer or Agent team.
+   Named-file retrieval can still miss a path that is not an entity name. Exact symbols walk
+   the knowledge graph: a matching entity contributes its edges and its source chunks are
+   loaded with `VectorStore.get_chunks`. Broad substrings that hit more than eight entities
+   are skipped.
 4. **Graph clustering and entity resolution.** `graspologic` is absent locally, so clustering
    falls back to connected components. Large code ingests can produce one dominant community.
    Exact type/case-folded-name merging leaves identifier variants such as AMS-4928/AMS 4928
    separate. Scope and measure each improvement before adding optional dependencies.
 5. **Request-body limits for ingestion.** Follow up on `/kg/ingest` body limits from
    `docs/radar/2026-11-23.md`; recheck the installed FastAPI API before choosing an implementation.
-6. **Scoped lint cleanup.** Existing Python debt remains; dashboard ESLint now passes locally.
-   CI lint is currently advisory. Audit actual violations before assigning disjoint file sets.
+6. **Scoped lint cleanup.** Existing Python debt remains. Dashboard ESLint passed at the last
+   dashboard change. CI lint is advisory. Audit actual violations before assigning disjoint file sets.
 7. **Live Neo4j validation.** Offline fake-driver tests exist; live integration remains skipped
    without configured Neo4j. Search currently matches names only.
-8. **Reproducible quality benchmark.** Save corpus/revision/model/hardware/procedure and measured
-   results; include a vector-only baseline. A smoke run is not a quality benchmark.
+8. **Reproducible quality benchmark.** Save corpus, revision, model, hardware, and procedure with
+   the measured results, and include a vector-only baseline. A smoke run is not a quality benchmark.
 9. **Other scoped follow-ups.** Wire the configured embedding model into the vector store before
-   embedding A/B trials; evaluate extraction changes separately. API authentication is still a
-   placeholder; write-back handlers and approval gates are library components rather than an
-   automatic API workflow. MCP 2.x migration remains open. Confirm scope before new features.
+   embedding A/B trials. API authentication is still a placeholder. Write-back handlers and
+   approval gates are library components, not an automatic API workflow. MCP 2.x migration remains
+   open. Confirm scope before new features.
 
-For the next two-worker wave, review/commit local orchestrator maintenance first (dispatcher
-requires a clean tracked tree), then use:
+`.ai/task-task-lifecycle.md` and `.ai/task-ask-lifecycle.md` were superseded by the runtime and
+Ask-state work. Do not dispatch them.
 
-```bash
-MAX_PARALLEL=2 scripts/orchestrate/dispatch.sh task-lifecycle:codex ask-lifecycle:claude
-```
-
-No workers were launched during the smoke-test session. Workers must run the full test wrapper,
-new-file lint, and dashboard checks where relevant, then write handoffs. Review changes and
-trial-merge into a scratch worktree before landing on main. The dispatcher no longer bypasses
-commit hooks with `--no-verify`; never restore that flag without owner authorization.
+The dispatcher commits worker output and does not pass `--no-verify`. Never restore that flag
+without owner authorization. Trial-merge into a scratch worktree and run `scripts/test.sh -q`
+before landing on `main`.
 
 ## Decisions worth knowing
 
@@ -151,7 +156,14 @@ commit hooks with `--no-verify`; never restore that flag without owner authoriza
   (source, target, relation_type). Extractor UUIDs are not stable across runs.
 - One active KB per API process drives every feature. An empty KB refuses tasks/chat/evaluation
   with 409 `kb_empty`. Dashboard failures show real empty/error states; never substitute demo data.
-- Local Ollama is the default. Missing/unreachable providers show actionable errors. Answer can
-  fall back to explicitly labelled retrieval-only output; Agent team/evaluation require a provider.
+- Local Ollama is the default. Missing or unreachable providers return an actionable message.
+  Answer can fall back to explicitly labelled retrieval-only output. Agent team and evaluation
+  require a reachable provider. `LATTICE_WRITER_MODEL` changes only the writer.
+- "PoC + briefing" is detected by `implementation_brief()` (the task must mention both a PoC and
+  a briefing). Those tasks get the deterministic file/citation/example checks and the invented-API
+  review instruction. Other tasks use the general reviewer prompt.
+- Ask Answer is `POST /chat/stream`. A closed websocket is not task completion; the dashboard
+  reconciles with `GET /tasks/{id}`. Empty knowledge base is HTTP 409 `kb_empty`. The dashboard
+  never substitutes demo data.
 - The graph renderer is client-only (`next/dynamic`, `ssr: false`); shared constants live in
   `kg-style.ts` so server-rendered modules never import three.js.

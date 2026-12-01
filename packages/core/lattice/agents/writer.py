@@ -102,6 +102,12 @@ Output the document content directly. Do NOT wrap in JSON."""
                         key = alias_by_source_id.get(evidence["id"])
                         if key:
                             context_parts.append(f"[{key}] {evidence['source']}\n{evidence['excerpt']}")
+            graph_lines = list(dict.fromkeys(
+                line for art in ordered for line in (art.metadata.get("graph") or [])
+            ))
+            if graph_lines:
+                context_parts.append("\n## Existing structure (from the knowledge graph)")
+                context_parts.extend(graph_lines[:12])
             if implementation_brief(task) and citation_aliases:
                 # Explicit cheat sheet: pair each retrieved file with its label.
                 evidence_by_id = {ev["id"]: ev for art in ordered

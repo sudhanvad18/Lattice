@@ -115,8 +115,9 @@ def test_history_forwarded_last_6_turns(kb, monkeypatch):
 
     messages = provider.last_messages
     assert messages is not None
-    # system + 6 history turns + user (with Sources+question) = 8
-    assert len(messages) == 8
+    # evidence system + history notice + 6 history turns + user = 9
+    assert len(messages) == 9
+    assert any("not sources" in m.content for m in messages if m.role == "system")
     # First history turn (msg-0) must not appear as a standalone message
     history_msgs = [
         m for m in messages

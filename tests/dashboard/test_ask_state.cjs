@@ -14,7 +14,7 @@ function compile(file, extra = "") {
   } }).outputText;
 }
 const apiCode = compile("lib/api.ts");
-const askCode = compile("components/ask.tsx", "\nexport { readConversation, saveConversation, monitorTask, groupArtifacts };");
+const askCode = compile("components/ask.tsx", "\nexport { readConversation, saveConversation, monitorTask, groupArtifacts, answerHistory };");
 function runtime(options = {}) {
   const api = {};
   vm.runInNewContext(apiCode, { exports: api, process: { env: {} } });
@@ -48,6 +48,21 @@ test("round-trip restores partial Answer, citations, mode, draft and task ID", (
   assert.ok(!restored.messages[0].streaming);
   assert.equal(restored.messages[1].agentRun.taskId, "run-1");
   assert.equal(restored.messages[1].agentRun.status, "running");
+});
+
+test("answer history skips agent runs and keeps the last six answer turns", () => {
+  const { answerHistory } = runtime();
+  const turns = [];
+  for (let i = 0; i < 8; i += 1) {
+    turns.push({ role: i % 2 ? "assistant" : "user", channel: "answer", content: `q${i}`, timestamp: new Date() });
+  }
+  turns.push({ role: "user", channel: "agent", content: "run the team", timestamp: new Date() });
+  turns.push({ role: "assistant", content: "", agentRun: { taskId: "t", status: "done", events: [] }, timestamp: new Date() });
+  const history = answerHistory(turns);
+  assert.equal(
+    JSON.stringify(history.map((turn) => turn.content)),
+    JSON.stringify(["q2", "q3", "q4", "q5", "q6", "q7"]),
+  );
 });
 
 test("corrupt and unavailable storage degrade safely", () => {

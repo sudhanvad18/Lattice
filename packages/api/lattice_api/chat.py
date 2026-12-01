@@ -176,8 +176,16 @@ async def _prepare_answer(
     user_content = f"Sources:\n{sources_text}\n\nQuestion: {message}"
 
     messages: list[Message] = [Message(role="system", content=system_content)]
-    for turn in history[-6:]:
-        messages.append(Message(role=turn.role, content=turn.content))
+    if history:
+        messages.append(Message(
+            role="system",
+            content=(
+                "Earlier turns are conversation only, not sources. Do not cite them. "
+                "Ignore them when they conflict with the numbered sources above."
+            ),
+        ))
+        for turn in history[-6:]:
+            messages.append(Message(role=turn.role, content=turn.content[:500]))
     messages.append(Message(role="user", content=user_content))
 
     return sources, messages

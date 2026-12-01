@@ -32,6 +32,8 @@ interface ConversationMessage {
   streaming?: boolean;
   streamStatus?: string;
   role: "user" | "assistant";
+  /** Answer and Agent team share the window, but only answer turns are sent back to the model. */
+  channel?: AskMode;
   content: string;
   citations?: ChatCitation[];
   chatMode?: string;
@@ -56,6 +58,22 @@ interface Conversation {
   approvalMode: string;
   input: string;
   messages: ConversationMessage[];
+  /** `data_dir|last_ingested_at` of the knowledge base this thread was written against. */
+  kbStamp?: string;
+}
+
+export function answerHistory(
+  messages: ConversationMessage[],
+): { role: "user" | "assistant"; content: string }[] {
+  const turns: { role: "user" | "assistant"; content: string }[] = [];
+  messages.forEach((message, index) => {
+    if (message.streaming || message.agentRun || message.channel === "agent") return;
+    if (message.role === "user" && messages[index + 1]?.agentRun) return;
+    const content = message.content.trim();
+    if (!content) return;
+    turns.push({ role: message.role, content });
+  });
+  return turns.slice(-6);
 }
 
 const storageKey = "lattice.ask.v1";
@@ -93,6 +111,7 @@ function restoreMessage(x: unknown): ConversationMessage[] {
     || typeof x.timestamp !== "string" || !Number.isFinite(Date.parse(x.timestamp))) return [];
   const message: ConversationMessage = {
     role: x.role, content: x.content, timestamp: new Date(x.timestamp),
+    channel: x.channel === "agent" || x.channel === "answer" ? x.channel : undefined,
     citations: Array.isArray(x.citations) ? x.citations.filter(citation) : undefined,
     notice: x.streaming === true ? "Answer interrupted by page reload. You can ask again."
       : typeof x.notice === "string" ? x.notice : undefined,
@@ -136,6 +155,7 @@ function readConversation(): Conversation {
         ? data.approvalMode : "on_low_confidence",
       input: typeof data.input === "string" ? data.input : "",
       messages,
+      kbStamp: typeof data.kbStamp === "string" ? data.kbStamp : undefined,
     };
   } catch {
     return emptyConversation;
@@ -190,6 +210,9 @@ function AskConversation({ onNavigateToKB }: { onNavigateToKB: () => void }) {
   const [approvalMode, setApprovalMode] = useState(initial.approvalMode);
   const [input, setInput] = useState(initial.input);
   const [messages, setMessages] = useState(initial.messages);
+  const [kbStamp, setKbStamp] = useState(initial.kbStamp ?? "");
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const pendingSave = useRef<Conversation | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const flush = useCallback(() => {
@@ -199,9 +222,21 @@ function AskConversation({ onNavigateToKB }: { onNavigateToKB: () => void }) {
     pendingSave.current = null;
   }, []);
   useEffect(() => {
-    pendingSave.current = { mode, approvalMode, input, messages };
+    pendingSave.current = { mode, approvalMode, input, messages, kbStamp };
     saveTimer.current ??= setTimeout(flush, 300);
-  }, [mode, approvalMode, input, messages, flush]);
+  }, [mode, approvalMode, input, messages, kbStamp, flush]);
+  useEffect(() => {
+    if (!kb?.data_dir || !kb.last_ingested_at) return;
+    const stamp = `${kb.data_dir}|${kb.last_ingested_at}`;
+    if (stamp === kbStamp) return;
+    // A thread with no stamp was saved before threads were bound to a knowledge base.
+    if (kbStamp || messagesRef.current.length) {
+      answerController.current?.abort();
+      setMessages([]);
+      setInput("");
+    }
+    setKbStamp(stamp);
+  }, [kb?.data_dir, kb?.last_ingested_at, kbStamp]);
   useEffect(() => {
     window.addEventListener("pagehide", flush);
     return () => { window.removeEventListener("pagehide", flush); flush(); };
@@ -228,13 +263,12 @@ function AskConversation({ onNavigateToKB }: { onNavigateToKB: () => void }) {
 
   const sendAnswer = useCallback(
     async (userMessage: string) => {
-      const history = messages.filter((m) => !m.streaming && !m.agentRun)
-        .map((m) => ({ role: m.role, content: m.content }));
+      const history = answerHistory(messages);
       const id = crypto.randomUUID();
       const controller = new AbortController();
       answerController.current = controller;
       setMessages((prev) => [...prev, {
-        id, role: "assistant", content: "", streaming: true,
+        id, role: "assistant", channel: "answer", content: "", streaming: true,
         streamStatus: "Searching knowledge base…", timestamp: new Date(),
       }]);
       const update = (change: (message: ConversationMessage) => ConversationMessage) => {
@@ -280,7 +314,7 @@ function AskConversation({ onNavigateToKB }: { onNavigateToKB: () => void }) {
     try {
       const task = await submitTask(userMessage, approvalMode, controller.signal);
       if (!controller.signal.aborted) setMessages((prev) => [...prev, {
-        role: "assistant", content: "", timestamp: new Date(),
+        role: "assistant", channel: "agent", content: "", timestamp: new Date(),
         agentRun: { taskId: task.task_id, events: [], status: "running" },
       }]);
     } catch (err) {
@@ -310,7 +344,9 @@ function AskConversation({ onNavigateToKB }: { onNavigateToKB: () => void }) {
       const text = input.trim();
       if (!text || loading || answerController.current || submission.current || (mode === "agent" && !modelReachable)) return;
 
-      setMessages((prev) => [...prev, { role: "user", content: text, timestamp: new Date() }]);
+      setMessages((prev) => [...prev, {
+        role: "user", channel: mode, content: text, timestamp: new Date(),
+      }]);
       setInput("");
       followAnswer.current = true;
       setLoading(true);
@@ -337,8 +373,10 @@ function AskConversation({ onNavigateToKB }: { onNavigateToKB: () => void }) {
         <div>
           <h1 className="text-2xl font-bold">Ask</h1>
           <p className="text-zinc-400 text-sm mt-1">
-            {mode === "agent" ? "The agent team uses your current knowledge base for evidence."
-              : "Query your knowledge base or launch the agent team."}
+            {mode === "agent"
+              ? "The agent team researches and drafts from this knowledge base. Its runs are not sent to Answer."
+              : "Answers use this knowledge base. Earlier Answer turns stay attached; Agent team runs do not."}
+            {" "}Ingesting replaces the thread.
           </p>
         </div>
         <div className="flex bg-zinc-800 rounded-lg p-0.5" role="group">

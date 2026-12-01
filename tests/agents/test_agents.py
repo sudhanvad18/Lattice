@@ -629,6 +629,68 @@ async def test_named_source_falls_back_to_file_leaf():
     assert "/repo/src/auth/totp-store.ts" in sources
 
 
+async def test_graph_edges_fetch_the_defining_chunk_directly():
+    from lattice.graph.models import Entity, KGQueryResult, Relation
+    from lattice.retrieval.vector_store import SearchResult
+
+    join = Entity(id="e-join", name="join", entity_type="Function", source_chunk_ids=["join-chunk"])
+    live = Entity(id="e-live", name="classIsLive", entity_type="Function")
+    neighborhood = KGQueryResult(
+        entities=[live],
+        relations=[Relation(source_id="e-join", target_id="e-live", relation_type="CALLS")],
+    )
+    buried = SearchResult("other", "unrelated", {"source": "/repo/src/types.ts"}, 0.99)
+    defining = SearchResult(
+        "join-chunk", "export function join() { return classIsLive(); }",
+        {"source": "/repo/src/iclicker/join.ts", "doc_type": "code"}, 1.0,
+    )
+
+    class Graph:
+        def search_entities(self, query, entity_type=None):
+            return [join] if query.casefold() == "join" else [Entity(
+                id=f"broad-{i}", name=f"code{i}", entity_type="Function",
+            ) for i in range(9)]
+
+        def get_neighbors(self, entity_id, relation_type=None, direction="both"):
+            return neighborhood if entity_id == "e-join" else KGQueryResult()
+
+    class Store:
+        def __init__(self):
+            self.fetched = []
+
+        def search(self, query, top_k=8, filter_source=None, filter_doc_type=None):
+            return [buried]
+
+        def get_chunks(self, ids):
+            self.fetched.extend(ids)
+            return [defining] if "join-chunk" in ids else []
+
+    store = Store()
+    state = await ResearcherAgent(
+        MockProvider(), vector_store=store, kg_backend=Graph(), top_k=3,
+    ).execute(AgentState(original_task="Extend join so a dry-run skips the live check"))
+    evidence = state.artifacts[0].metadata["evidence"]
+    assert evidence[0]["id"] == "join-chunk"
+    assert state.artifacts[0].metadata["graph"] == ["join -CALLS-> classIsLive"]
+    assert store.fetched == ["join-chunk"]
+    assert "code0" not in " ".join(state.artifacts[0].metadata["graph"])
+
+
+async def test_writer_sees_graph_structure_from_research():
+    research = Artifact(
+        artifact_type="research",
+        content='{"summary":"join calls classIsLive"}',
+        source_agent=AgentRole.RESEARCHER,
+        metadata={"graph": ["join -CALLS-> classIsLive"], "evidence": []},
+    )
+    state = AgentState(original_task="Document join")
+    state.artifacts.append(research)
+    provider = MockProvider(responses=["Document body"])
+    await WriterAgent(provider).execute(state)
+    prompt = provider.last_messages[1].content
+    assert "join -CALLS-> classIsLive" in prompt
+
+
 async def test_writer_appends_citation_when_cheat_sheet_file_is_named():
     """A small writer may name the file correctly but forget the [S1] bracket.
 

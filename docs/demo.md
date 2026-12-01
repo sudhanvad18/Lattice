@@ -16,4 +16,4 @@ The example runs the real `OrchestratorAgent` through a plan, a research artifac
 
 It makes no model or network requests and performs no external write-back. This demonstrates orchestration behavior; it does not measure the quality of a live language model or the integration of the dashboard.
 
-See the [development guide](development.md#model-backed-demo) to run a separate model-backed example.
+The live product path is the dashboard, after `lattice ingest` and `lattice serve`. Setup, ports, Ask, and evaluation are in the [development guide](development.md). `python demo.py` remains a separate scripted-corpus example and is not the dashboard.

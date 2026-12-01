@@ -126,6 +126,21 @@ class VectorStore:
 
         return search_results
 
+    def get_chunks(self, ids: list[str]) -> list[SearchResult]:
+        """Fetch chunks by id. No embedding call; missing ids are omitted."""
+        wanted = [chunk_id for chunk_id in dict.fromkeys(ids) if chunk_id]
+        if not wanted:
+            return []
+        found = self._collection.get(ids=wanted, include=["documents", "metadatas"])
+        documents = found.get("documents") or []
+        metadatas = found.get("metadatas") or []
+        results = []
+        for index, chunk_id in enumerate(found.get("ids") or []):
+            content = documents[index] if index < len(documents) and documents[index] else ""
+            metadata = metadatas[index] if index < len(metadatas) and metadatas[index] else {}
+            results.append(SearchResult(chunk_id, content, metadata, similarity=1.0))
+        return results
+
     def source_counts(self) -> dict[str, int]:
         """Chunks stored per source path."""
         counts: dict[str, int] = {}

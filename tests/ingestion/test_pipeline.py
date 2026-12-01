@@ -133,7 +133,7 @@ class TestPipeline:
         source = tmp_path / "src" / "main.txt"
         source.parent.mkdir()
         source.write_text(content)
-        for name in ("node_modules", ".git", ".venv", ".next", ".npm-cache"):
+        for name in ("node_modules", ".git", ".venv", ".next", ".npm-cache", ".worktrees"):
             ignored = tmp_path / name / "nested" / "dependency.txt"
             ignored.parent.mkdir(parents=True)
             ignored.write_text(content)

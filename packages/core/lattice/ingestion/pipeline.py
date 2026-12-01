@@ -95,6 +95,7 @@ class IngestionPipeline:
         ignored_directories = {
             "node_modules", ".git", ".venv", "venv", "__pycache__",
             ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", ".npm-cache",
+            ".worktrees",
         }
 
         for path in sorted(directory.glob(glob_pattern)):

@@ -109,6 +109,7 @@ Be thorough but concise. Return only the requested JSON."""
         context_parts = []
         citations: list[str] = []
         evidence = []
+        graph_lines, graph_chunk_ids = self._graph_structure(f"{task}\n{query}")
 
         if self._vector_store:
             vs_results = self._vector_store.search(query, top_k=self._top_k)
@@ -149,6 +150,13 @@ Be thorough but concise. Return only the requested JSON."""
                             seen.add(hit.chunk_id)
                             combined.append(hit)
                     vs_results = combined[:self._top_k]
+            if graph_chunk_ids and hasattr(self._vector_store, "get_chunks"):
+                seen = {hit.chunk_id for hit in vs_results}
+                defining = [
+                    hit for hit in self._vector_store.get_chunks(graph_chunk_ids)
+                    if hit.chunk_id not in seen
+                ]
+                vs_results = [*defining, *vs_results][:self._top_k]
             if vs_results:
                 context_parts.append("## Retrieved Documents\n")
                 for i, result in enumerate(vs_results):
@@ -164,11 +172,9 @@ Be thorough but concise. Return only the requested JSON."""
                     evidence.append({"id": chunk_id, "source": source, "excerpt": content[:350],
                                      "kind": "project", "doc_type": metadata.get("doc_type")})
 
-        if self._kg_backend:
-            kg_context = self._query_knowledge_graph(query)
-            if kg_context:
-                context_parts.append("## Knowledge Graph Context\n")
-                context_parts.append(kg_context)
+        if graph_lines:
+            context_parts.append("## Existing structure\n")
+            context_parts.extend(graph_lines)
 
         context = "\n".join(context_parts) if context_parts else "No relevant documents found in knowledge base."
 
@@ -232,6 +238,7 @@ Be thorough but concise. Return only the requested JSON."""
                 "num_sources": len(citations),
                 "used_tools": bool(tool_results),
                 "evidence": evidence,
+                "graph": graph_lines,
             },
         )
 
@@ -296,6 +303,15 @@ Be thorough but concise. Return only the requested JSON."""
             return None
         previous = {item for art in state.get_artifacts_by_type("research") for item in art.citations}
         hits = self._vector_store.search(feedback[:1200], top_k=min(4, self._top_k))
+        _, graph_chunk_ids = self._graph_structure(feedback)
+        if graph_chunk_ids and hasattr(self._vector_store, "get_chunks"):
+            have = {hit.chunk_id for hit in hits}
+            hits = [
+                *self._vector_store.get_chunks(
+                    [chunk_id for chunk_id in graph_chunk_ids if chunk_id not in have]
+                ),
+                *hits,
+            ]
         evidence = [{"id": hit.chunk_id, "source": hit.metadata.get("source", "unknown"),
                      "excerpt": hit.content[:350], "kind": "project",
                      "doc_type": hit.metadata.get("doc_type")}
@@ -312,46 +328,93 @@ Be thorough but concise. Return only the requested JSON."""
             metadata={"evidence": evidence, "query": feedback, "subtask_id": state.current_subtask_id},
         )
 
-    def _query_knowledge_graph(self, query: str) -> str:
-        """Extract relevant entities and relations from the KG."""
+    _GRAPH_STOP = frozenset({
+        "about", "add", "based", "brief", "briefing", "class", "code", "codebase", "could",
+        "existing", "extend", "feature", "file", "files", "from", "function", "implementation",
+        "into", "make", "module", "please", "project", "should", "source", "sources", "that",
+        "their", "there", "this", "tool", "update", "using", "with", "would", "write",
+    })
+    _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{3,}")
+
+    def _graph_structure(self, text: str) -> tuple[list[str], list[str]]:
+        """Edges for named symbols, plus the chunks those symbols were extracted from.
+
+        Broad substrings are skipped. A term that is not an exact entity name and
+        matches more than eight entities would pull in unrelated code.
+        """
         if not self._kg_backend:
-            return ""
+            return [], []
+        chosen = []
+        seen: set[str] = set()
+        for term in self._graph_terms(text):
+            matches = self._kg_backend.search_entities(term) or []
+            exact = [entity for entity in matches if entity.name.casefold() == term.casefold()]
+            if exact:
+                ranked = exact
+            elif len(matches) > 8:
+                continue
+            else:
+                ranked = sorted(
+                    matches,
+                    key=lambda entity: (
+                        not entity.name.casefold().startswith(term.casefold()),
+                        len(entity.name),
+                        entity.name,
+                    ),
+                )
+            for entity in ranked:
+                if entity.id in seen:
+                    continue
+                seen.add(entity.id)
+                chosen.append(entity)
+                if len(chosen) >= 4:
+                    break
+            if len(chosen) >= 4:
+                break
 
-        parts = []
-        all_entities = self._kg_backend.get_all_entities()
-        query_lower = query.lower()
-        relevant = [
-            e for e in all_entities
-            if any(
-                term in e.name.lower() or term in (e.description or "").lower()
-                for term in query_lower.split()
-                if len(term) > 3
-            )
-        ]
+        lines: list[str] = []
+        chunk_ids: list[str] = []
+        for entity in chosen:
+            if entity.source_chunk_ids:
+                chunk_ids.append(entity.source_chunk_ids[0])
+            neighborhood = self._kg_backend.get_neighbors(entity.id)
+            names = {entity.id: entity.name}
+            for other in neighborhood.entities:
+                names[other.id] = other.name
+            for relation in neighborhood.relations[:3]:
+                source = names.get(relation.source_id, "unknown")
+                target = names.get(relation.target_id, "unknown")
+                lines.append(f"{source} -{relation.relation_type}-> {target}")
+        return list(dict.fromkeys(lines))[:12], list(dict.fromkeys(chunk_ids))[:6]
 
-        if relevant:
-            # Use community membership to prioritize same-community entities
-            relevant_communities = {e.community for e in relevant if e.community is not None}
-            community_entities = [
-                e for e in all_entities
-                if e.community in relevant_communities and e not in relevant
-            ] if relevant_communities else []
+    def _graph_terms(self, text: str) -> list[str]:
+        terms: list[str] = []
+        folded: set[str] = set()
 
-            parts.append("Relevant entities:")
-            for entity in relevant[:10]:
-                comm_label = f" [community {entity.community}]" if entity.community is not None else ""
-                parts.append(f"  - {entity.name} ({entity.entity_type}){comm_label}: {entity.description or 'no description'}")
+        def add(term: str) -> None:
+            key = term.casefold()
+            if key in folded or key in self._GRAPH_STOP or len(term) < 4:
+                return
+            folded.add(key)
+            terms.append(term)
 
-                neighbors = self._kg_backend.get_neighbors(entity.id)
-                for neighbor in neighbors.entities[:3]:
-                    parts.append(f"    -> related to: {neighbor.name} ({neighbor.entity_type})")
-
-            if community_entities:
-                parts.append("\nRelated entities from same communities:")
-                for entity in community_entities[:5]:
-                    parts.append(f"  - {entity.name} ({entity.entity_type}) [community {entity.community}]")
-
-        return "\n".join(parts)
+        for match in self._PATH_TOKEN.finditer(text):
+            add(Path(match.group(0)).stem)
+        distinctive: list[str] = []
+        plain: list[str] = []
+        for match in self._IDENTIFIER.finditer(text):
+            word = match.group(0)
+            if "_" in word or any(char.isupper() for char in word[1:]):
+                distinctive.append(word)
+            else:
+                plain.append(word)
+        for word in distinctive:
+            add(word)
+        for word in plain:
+            if len(terms) >= 6:
+                break
+            add(word)
+        return terms[:6]
 
     def _extract_confidence(self, content: str) -> float:
         """Try to extract the confidence score from the LLM's JSON response."""
