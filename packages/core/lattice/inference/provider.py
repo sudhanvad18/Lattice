@@ -23,6 +23,7 @@ Usage:
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from contextlib import aclosing
@@ -212,6 +213,31 @@ class OllamaProvider(LLMProvider):
         )
 
 
+def _anthropic_text(blocks: list[Any] | None) -> str:
+    """Join text blocks. Newer Claude responses can lead with a thinking block."""
+    parts: list[str] = []
+    for block in blocks or []:
+        if getattr(block, "type", None) != "text":
+            continue
+        parts.append(getattr(block, "text", "") or "")
+    return "".join(parts)
+
+
+def _anthropic_sampling(model: str, config: GenerationConfig) -> dict[str, float]:
+    """Claude 4.6 and the 5.x models reject temperature. Older snapshots still take it."""
+    name = model.casefold()
+    dated = re.search(r"claude-[\w]+-(\d+)-\d{8}$", name)
+    if dated:
+        return {"temperature": config.temperature} if int(dated.group(1)) < 5 else {}
+    match = re.search(r"claude-(?:haiku|sonnet|opus|fable|mythos)-(\d+)(?:-(\d+))?", name)
+    if match:
+        major = int(match.group(1))
+        minor = int(match.group(2) or 0)
+        if major > 4 or (major == 4 and minor >= 6):
+            return {}
+    return {"temperature": config.temperature}
+
+
 class AnthropicProvider(LLMProvider):
     """Cloud inference via Anthropic's Claude API."""
 
@@ -228,9 +254,9 @@ class AnthropicProvider(LLMProvider):
         config = config or GenerationConfig()
         kwargs: dict = {
             "model": self._model, "max_tokens": config.max_tokens,
-            "temperature": config.temperature,
             "messages": [{"role": m.role, "content": m.content}
                          for m in messages if m.role != "system"],
+            **_anthropic_sampling(self._model, config),
         }
         system = next((m.content for m in reversed(messages) if m.role == "system"), None)
         if system:
@@ -260,8 +286,8 @@ class AnthropicProvider(LLMProvider):
         kwargs: dict = {
             "model": self._model,
             "max_tokens": config.max_tokens,
-            "temperature": config.temperature,
             "messages": chat_messages,
+            **_anthropic_sampling(self._model, config),
         }
         if system_msg:
             kwargs["system"] = system_msg
@@ -270,7 +296,7 @@ class AnthropicProvider(LLMProvider):
 
         response = await self._async_client.messages.create(**kwargs)
 
-        content = response.content[0].text if response.content else ""
+        content = _anthropic_text(response.content)
         usage = {
             "prompt_tokens": response.usage.input_tokens,
             "completion_tokens": response.usage.output_tokens,
@@ -303,8 +329,8 @@ class AnthropicProvider(LLMProvider):
         kwargs: dict = {
             "model": self._model,
             "max_tokens": config.max_tokens,
-            "temperature": config.temperature,
             "messages": chat_messages,
+            **_anthropic_sampling(self._model, config),
         }
         if system_msg:
             kwargs["system"] = system_msg
@@ -313,7 +339,7 @@ class AnthropicProvider(LLMProvider):
 
         response = self._client.messages.create(**kwargs)
 
-        content = response.content[0].text if response.content else ""
+        content = _anthropic_text(response.content)
         usage = {
             "prompt_tokens": response.usage.input_tokens,
             "completion_tokens": response.usage.output_tokens,

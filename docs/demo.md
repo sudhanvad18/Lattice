@@ -1,5 +1,7 @@
 # Offline workflow demonstration
 
+The HAMR literature walkthrough, with the live questions and the saved team runs, is in [demo-hamr.md](demo-hamr.md). This page is the scripted offline example.
+
 [Watch the captioned video](assets/lattice-offline-demo.webm) · [Animated preview](assets/lattice-offline-preview.gif) · [Static poster](assets/lattice-demo-poster.png) · [Captured output](assets/mock-workflow.txt)
 
 The 34-second video replays an actual run of `examples/mock_workflow.py`. It uses authored pacing to make a short execution readable. Its panels are a visualization of the captured task, drafts, reviews, and final artifact; they are not a dashboard recording.

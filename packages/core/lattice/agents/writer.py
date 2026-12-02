@@ -117,6 +117,21 @@ Output the document content directly. Do NOT wrap in JSON."""
                     source = evidence_by_id.get(source_id, {}).get("source")
                     if source:
                         context_parts.append(f"- {source} → [{key}]")
+            else:
+                # The research summary is allowed to rename a term. The passage
+                # is the source the draft has to follow.
+                context_parts.append(
+                    "\n## Retrieved passages (if these disagree with the summary, copy these terms)"
+                )
+                seen_ids: set[str] = set()
+                for art in ordered:
+                    for evidence in art.metadata.get("evidence", []):
+                        if evidence["id"] in seen_ids or len(seen_ids) >= 4:
+                            continue
+                        seen_ids.add(evidence["id"])
+                        context_parts.append(
+                            f"[{evidence['id']}] {evidence['source']}\n{evidence['excerpt']}"
+                        )
             context = "\n".join(context_parts)
 
         # If there was a previous rejection, include the previous draft so the
@@ -146,12 +161,14 @@ Output the document content directly. Do NOT wrap in JSON."""
                 f"Task: {task}\n\nSpecific instruction: {query}\n\n"
                 "Revise the previous draft above to address the reviewer feedback. "
                 "Keep the same topic and overall structure; address each issue listed. "
-                "Do not switch to a different feature or subject."
+                "Do not switch to a different feature or subject. "
+                "When a retrieved passage and the research summary disagree, use the passage's terms."
             )
         else:
             user_msg = (
                 f"Task: {task}\n\nSpecific instruction: {query}\n\n"
-                "Write the complete document based on the research provided."
+                "Write the complete document based on the research provided. "
+                "When a retrieved passage and the research summary disagree, use the passage's terms."
             )
 
         if implementation_brief(task):

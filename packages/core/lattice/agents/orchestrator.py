@@ -108,6 +108,10 @@ Rules:
                 config=replace(self._config, temperature=0.1, json_output=True),
             )
             state.plan = self._parse_plan(result.content, state.original_task)
+            # A local planner often splits one question into several research
+            # passes. Those passes summarize the same chunks and drop the terms.
+            if sum(item.assigned_to == AgentRole.RESEARCHER for item in state.plan.subtasks) > 1:
+                state.plan = self._research_then_write(state.original_task)
         state.status = TaskStatus.IN_PROGRESS
         logger.info("orchestrator_planned", subtasks=len(state.plan.subtasks))
         return state

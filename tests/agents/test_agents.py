@@ -332,6 +332,22 @@ class TestOrchestrator:
         assert state.plan.subtasks[0].id in state.plan.subtasks[1].depends_on
 
     @pytest.mark.asyncio
+    async def test_extra_research_steps_collapse_to_one_pass(self):
+        plan_response = json.dumps({
+            "subtasks": [
+                {"description": "Find the forces", "assigned_to": "researcher", "depends_on": []},
+                {"description": "Find which force is negligible", "assigned_to": "researcher", "depends_on": [0]},
+                {"description": "Write the brief", "assigned_to": "writer", "depends_on": [1]},
+            ]
+        })
+        orchestrator = OrchestratorAgent(provider=MockProvider(responses=[plan_response]))
+        state = await orchestrator.execute(AgentState(original_task="Which force is negligible?"))
+        assert [item.assigned_to for item in state.plan.subtasks] == [
+            AgentRole.RESEARCHER,
+            AgentRole.WRITER,
+        ]
+
+    @pytest.mark.asyncio
     async def test_fallback_plan_on_bad_json(self):
         provider = MockProvider(responses=["I'll break down the task... (no JSON)"])
         orchestrator = OrchestratorAgent(provider=provider)
@@ -570,6 +586,30 @@ async def test_feature_research_anchors_project_purpose_in_readme():
     assert "Source: /repo/README.md" in prompt
     assert prompt.count("authentication automation") == 1
     assert set(state.artifacts[0].citations) == {"overview", "implementation"}
+
+
+async def test_writer_sees_the_passage_past_the_title_block():
+    passage = "Title block. " + ("x" * 400) + " drag, thermophoresis, and lift. Lift is negligible."
+    research = Artifact(
+        artifact_type="research",
+        content='{"key_findings":["The viscous force is negligible."]}',
+        source_agent=AgentRole.RESEARCHER,
+        metadata={"evidence": [{
+            "id": "chunk-1",
+            "source": "tom.pdf",
+            "excerpt": passage,
+            "kind": "project",
+            "doc_type": "pdf",
+        }]},
+    )
+    provider = MockProvider(responses=["Lift is negligible."])
+    await WriterAgent(provider).execute(AgentState(
+        original_task="Which force on the PFPE lubricant is negligible?",
+        artifacts=[research],
+    ))
+    prompt = "\n".join(message.content for message in provider.last_messages)
+    assert "thermophoresis" in prompt
+    assert "use the passage's terms" in prompt
 
 
 async def test_named_source_is_pulled_even_when_similarity_buries_it():

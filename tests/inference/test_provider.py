@@ -186,6 +186,29 @@ async def test_ollama_stream_does_not_silently_accept_truncation(monkeypatch, en
         await anext(stream)
 
 
+def test_anthropic_text_skips_a_leading_thinking_block():
+    from types import SimpleNamespace
+
+    from lattice.inference.provider import _anthropic_text
+
+    blocks = [
+        SimpleNamespace(type="thinking", thinking="draft"),
+        SimpleNamespace(type="text", text="Lift is negligible."),
+    ]
+    assert _anthropic_text(blocks) == "Lift is negligible."
+    assert _anthropic_text([]) == ""
+
+
+def test_newer_claude_models_omit_temperature():
+    from lattice.inference.provider import GenerationConfig, _anthropic_sampling
+
+    config = GenerationConfig(temperature=0.1)
+    assert _anthropic_sampling("claude-haiku-5-5", config) == {}
+    assert _anthropic_sampling("claude-sonnet-5-5", config) == {}
+    assert _anthropic_sampling("claude-sonnet-4-6", config) == {}
+    assert _anthropic_sampling("claude-sonnet-4-20250514", config) == {"temperature": 0.1}
+
+
 @pytest.mark.asyncio
 async def test_cloud_provider_streams_and_closes_resources():
     from types import SimpleNamespace

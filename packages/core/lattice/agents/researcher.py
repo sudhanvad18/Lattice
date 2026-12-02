@@ -90,6 +90,9 @@ For feature proposals, first identify this project's actual purpose and existing
 from the sources. Separate documented facts from proposed additions. Never invent an existing
 API, integration or feature; flag missing evidence in gaps instead. Include source IDs for
 supported findings. A proposed design is not evidence of an existing capability.
+Copy technical terms from the passages. Do not replace a named force, material,
+mechanism, or measurement with a more general term. Each key finding must contain
+a short direct quote from a passage.
 Be thorough but concise. Return only the requested JSON."""
 
     async def execute(self, state: AgentState) -> AgentState:
@@ -169,7 +172,7 @@ Be thorough but concise. Return only the requested JSON."""
                         f"[{chunk_id}] Source: {source} (relevance: {similarity:.2f})\n{content}\n"
                     )
                     citations.append(chunk_id)
-                    evidence.append({"id": chunk_id, "source": source, "excerpt": content[:350],
+                    evidence.append({"id": chunk_id, "source": source, "excerpt": content,
                                      "kind": "project", "doc_type": metadata.get("doc_type")})
 
         if graph_lines:
@@ -178,7 +181,11 @@ Be thorough but concise. Return only the requested JSON."""
 
         context = "\n".join(context_parts) if context_parts else "No relevant documents found in knowledge base."
 
-        user_msg = f"Task: {task}\n\nResearch query: {query}\n\nSynthesize the following retrieved information into a structured research brief."
+        user_msg = (
+            f"Task: {task}\n\nResearch query: {query}\n\n"
+            "Synthesize the following retrieved information into a structured research brief. "
+            "Quote the sentence that answers the question and keep its nouns."
+        )
         if implementation_brief(task):
             user_msg += (
                 "\nIdentify the target project from its overview and a concrete limitation. "

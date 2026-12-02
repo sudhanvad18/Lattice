@@ -8,7 +8,7 @@ Lattice is a Python multi-agent platform built around a LangGraph state machine.
 
 [![Captioned replay of Lattice's actual offline orchestration run, using scripted model responses.](docs/assets/lattice-offline-preview.gif)](docs/assets/lattice-offline-demo.webm)
 
-**[Watch the 34-second walkthrough](docs/assets/lattice-offline-demo.webm)** · [Static summary](docs/assets/offline-workflow.svg) · [Demo notes](docs/demo.md)
+**[Watch the 34-second walkthrough](docs/assets/lattice-offline-demo.webm)** · [Static summary](docs/assets/offline-workflow.svg) · [Demo notes](docs/demo.md) · [HAMR walkthrough](docs/demo-hamr.md)
 
 *A replay of the real orchestrator running with `MockProvider`. The model responses are scripted fixtures; the planning, artifact history, and review loop execute in Lattice.*
 

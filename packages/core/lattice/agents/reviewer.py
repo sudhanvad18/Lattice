@@ -68,7 +68,10 @@ Evaluation criteria:
 - GAPS: Are there significant missing pieces flagged as [NEEDS_MORE_INFO]?
 
 Be STRICT but FAIR. Only approve content that meets professional standards.
-Reject if there are factual errors, missing critical information, or poor quality."""
+Reject if there are factual errors, missing critical information, or poor quality.
+Judge technical terms against the retrieved passages. Do not require a mechanism,
+force, or explanation that those passages do not state. Do not reject a draft for
+reporting a gap the passages support."""
 
     async def execute(self, state: AgentState) -> AgentState:
         """Review the most recent non-research artifact."""
