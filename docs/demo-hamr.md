@@ -1,12 +1,22 @@
 # HAMR investigation
 
-Lattice on eight public HAMR documents: two Seagate pages, and papers on graphene overcoats, head coatings, laser–lubricant interaction, PFPE kinetics, and PFPE degradation. The documents are public. Provenance is in `~/Desktop/hamr_corpus/SOURCES.md`, outside this repository.
+A walkthrough of Lattice on eight public HAMR documents: two Seagate pages, and papers on graphene overcoats, head coatings, laser–lubricant interaction, PFPE kinetics, and PFPE degradation. Provenance is in `~/Desktop/hamr_corpus/SOURCES.md`, outside this repository.
 
-The walkthrough follows one investigation. First, what the corpus supports about iron-platinum media and laser writing. Then, where that corpus stops on a commercial lubricant and coating thickness. Then a saved research run on the forces that move PFPE lubricant in a HAMR air bearing, including two other runs of the same index that show where retrieval, generation, and review each broke.
+Lattice here is a persistent, evidence-grounded technical knowledge and investigation platform. The model in this configuration is Claude Haiku. The same index was also run with Llama 3.2.
+
+| | |
+| --- | --- |
+| 0:00–1:00 | The problem |
+| 1:00–2:00 | Active path and design choices |
+| 2:00–4:30 | Two Answer questions, with the citations open |
+| 4:30–6:00 | Saved force investigation |
+| 6:00–7:30 | Three runs, four failure points |
+| 7:30–9:30 | Implementation |
+| 9:30–10:00 | What this is for, and what it does not yet do |
 
 ## Setup
 
-Start both processes from the repository root so `.env` loads.
+From the repository root, so `.env` loads:
 
 ```bash
 .venv/bin/lattice --data-dir /Users/sudhanva/Desktop/lattice/data/hamr serve
@@ -17,7 +27,7 @@ cd packages/dashboard
 npm run dev -- --port 3001 --hostname 127.0.0.1
 ```
 
-`.env` at the repo root sets the provider. It is gitignored.
+`.env` selects the provider. The key stays in that file. This page and the dashboard do not display it.
 
 ```text
 LATTICE_DEFAULT_PROVIDER=anthropic
@@ -25,21 +35,31 @@ LATTICE_ANTHROPIC_API_KEY=...
 LATTICE_ANTHROPIC_MODEL=claude-haiku-5-5
 ```
 
-`lattice serve` without `--data-dir` loads `data/`, a different index. This configuration calls Anthropic, so Ollama stays off. Compose stays off. The index is already built.
+`lattice serve` without `--data-dir` loads `data/`, a different index. This configuration calls Anthropic. The index is already built.
 
 ```bash
 curl -sS http://127.0.0.1:8000/health
 ```
 
-Health should report `anthropic`, `claude-haiku-5-5`, about 200 chunks, and 84 entities. The dashboard is [http://127.0.0.1:3001](http://127.0.0.1:3001).
+A fresh start against `data/hamr` reports `anthropic`, `claude-haiku-5-5`, `reachable`, 200 chunks, and 84 entities on the NetworkX backend. The dashboard is [http://127.0.0.1:3001](http://127.0.0.1:3001).
+
+`GET /tasks` is empty after that start. History lists tasks created by the running API process. The force run, the Llama run, and the broader comparison survive as checkpoint files under `data/checkpoints/`, which is gitignored. The quotations in this page are the same record.
+
+Have these open before the code section: `packages/api/lattice_api/chat.py`, `packages/core/lattice/retrieval/vector_store.py`, `packages/core/lattice/agents/orchestrator.py`, `packages/core/lattice/agents/reviewer.py`, `packages/core/lattice/ingestion/chunker.py`, `packages/core/lattice/agents/researcher.py`.
 
 ## The problem
 
-Technical evidence for an engineering question is spread across papers, product pages, and earlier investigations. A language model will write a fluent explanation either way. The hard part is telling whether that explanation is supported by the evidence in front of you.
+Three things make generative models difficult to use on engineering evidence.
 
-A wrong join changes the next experiment. An academic film thickness can be treated as a commercial specification. A force the paper never named can be written up as a finding.
+The evidence is fragmented. A single question draws on papers, product pages, and earlier investigations, and those sources do not share a scope. An experimental film thickness and a product page can both be "about lubricant" and still not be evidence of the same fact.
 
-Lattice is the infrastructure around the model. It keeps one index of a chosen corpus, answers a direct question from the passages it retrieves, and, for a harder question, saves a research note, a draft, and a separate review. The model is a setting. This run uses Claude Haiku. The same index was also run with Llama 3.2.
+A fluent conclusion is hard to verify. The model can retrieve a real paper and still attach that paper's result to the wrong product, or rename a force the abstract stated in plain language.
+
+The intermediate work is usually invisible. A chat answer does not leave the retrieved passage, the research note, the draft, and the review as separate artifacts. When the answer is wrong, there is no stage to inspect.
+
+In R&D that last step has a cost beyond the sentence. An unsupported failure mechanism, or an experimental result treated as a commercial specification, can decide which experiment is run next and which reliability question is pursued.
+
+The index, the retrieval, the citations, and the saved research trail are the response to those three problems. The model remains replaceable.
 
 ## How this run is put together
 
@@ -47,67 +67,80 @@ Lattice is the infrastructure around the model. It keeps one index of a chosen c
 flowchart LR
     Docs[Eight documents] --> Ingest[Parse and chunk]
     Ingest --> Chroma[Chroma index]
-    Ingest --> Graph[NetworkX graph]
-    Q[Question] --> Answer[Answer: retrieve, one model call]
-    Q --> Team[Team: research, write, review]
+    Q[Question] --> Answer[Answer]
+    Q --> Team[Team]
     Chroma --> Answer
     Chroma --> Team
-    Graph --> Answer
-    Graph --> Team
     Answer --> Cited[Cited answer]
     Team --> Trail[Research note, draft, verdict]
 ```
 
-Ingest runs once. PDF and markdown are split at about 512 tokens with overlap, embedded with Chroma's default MiniLM (`all-MiniLM-L6-v2`), and stored under `data/hamr`. A later question retrieves passages from that index.
+Vector retrieval is how evidence is selected. Documents are chunked, embedded once, and stored under `data/hamr`. A question embeds against that index and the model sees the retrieved chunk text.
 
-Answer is one retrieval and one generation call. The model sees the retrieved chunk text and cites those sources.
+NetworkX sits beside that index as entity and relationship context. This corpus has 84 entities and 4 relations. The relations are heading links from the Seagate pages (`HAS_SUBTOPIC`, `REFERENCES`). On the force runs the graph contributed those heading links. It did not supply the force names. Those came from the Tom chunks.
 
-Team is research, then a draft, then a review. A rejected draft is revised. After two rejections the latest draft is returned with the unresolved notes attached.
+Answer is one retrieval and one generation call. Team is a research note, a draft, and a review, with the draft revised when the review rejects it. After two rejections the latest draft is returned with the unresolved notes attached.
 
-The graph is attached on both paths. On this corpus it holds 84 entities and 4 relations, and those relations are heading links from the Seagate pages (`HAS_SUBTOPIC`, `REFERENCES`). The force quotes in the saved run came from vector search on the Tom paper. The graph adds entity context beside the passages.
+The knowledge base is independent of the generator. Chunks, embeddings, and artifacts stay put when the provider changes. This walkthrough uses Haiku. Llama 3.2 was pointed at the same index.
 
-Preparing the index is separate from each investigation. Answer sends the retrieved passages and makes one call. Team makes further calls for research, writing, and review, and some of that context is sent again. The two paths are a quality, latency, and cost tradeoff.
+### Design choices
 
-This session runs the API and the dashboard. `docker-compose.yml` also defines mcp, redis, chromadb, neo4j, ollama, otel-collector, prometheus, and grafana, ten services in total. The task on screen uses the orchestrator, researcher, writer, and reviewer. The code and ingestion roles are on the process and are not dispatched for this task. `analyst` exists on the role enum only.
+Some of these were chosen up front. A few are now visible in the runs. None of them is a measured optimum on this corpus.
 
-## What the corpus supports
+**Retrieval rather than fine-tuning.** The corpus is a selected set of documents, and a conclusion has to point at a passage. Putting the papers into model weights would drop that link, and replacing a document would mean training again. Swapping Haiku for Llama did not require a new index. There has been no fine-tuned baseline on these eight documents.
 
-In the dashboard, open **Ask** and set the mode to **Answer**. Submit:
+**MiniLM.** `VectorStore` uses Chroma's built-in embedding function, which is `all-MiniLM-L6-v2`. It runs locally with the embedded database. The file notes that a production deployment can substitute another embedding model. No embedding was compared on this corpus.
+
+**512-token chunks, 50-token overlap.** Defaults on `ChunkConfig`. Size is in tokens, splits prefer sentence boundaries, and overlap keeps a sentence of the previous chunk. The values have not been tuned against retrieval quality here.
+
+**Similarity floor of 0.15.** Answer drops chunks below that score before building the prompt. It is a constant in `chat.py`. There has been no sweep to show it is the right cutoff for these papers.
+
+**Two execution paths.** Answer is the lookup: one retrieval, one call, citations on the answer. Team keeps a research note, a draft, and a verdict, and can revise the draft. The force question is simple enough for Answer, because the terms sit in one abstract. It is in the team section because the correct wording is known, so generation and review can be examined against it. Team is aimed at a longer investigation that has to synthesize, revise, and leave a deliverable. These runs do not show that Team is more accurate than Answer.
+
+**LangGraph.** The run loops. Plan, then prepare, then dispatch. A draft goes to review, and review returns to prepare. A rejection comes back to the writer. At the revision limit the loop stops and the notes stay on the task. That cycle is the graph.
+
+**Research, writing, and review as separate steps.** The note, the draft, and the verdict are different artifacts. The three runs below fail in different places: a paper missing from retrieval, a rename during generation, and an approval of that rename. The split is what makes those stages visible. It is not, by itself, a quality improvement.
+
+**Two revisions.** `review_node` stops after two rejections so a draft cannot cycle until the iteration cap. The broader comparison used both and was still incomplete. Two is a budget chosen to break that loop, not a number this corpus has justified.
+
+**A 1,000-character review window.** The reviewer receives the draft in full and the first 1,000 characters of each research note. Passage excerpts stored on the note are added to that prompt only for an implementation brief. The Llama force run shows what that meant in practice, in the comparison section. The ceiling itself has not been measured against answer quality.
+
+**A configurable provider.** Researcher, writer, reviewer, and Answer share one provider interface: Ollama, Anthropic, OpenAI, or a mock in tests. Pointing Llama 3.2 and Haiku at one index is the part that has actually been done. No cost figure is attached to that.
+
+## What the index supports
+
+Open **Ask**, mode **Answer**, and submit:
 
 ```text
 Why does HAMR use iron-platinum media, and why is a laser required to write it? Answer only from the retrieved sources.
 ```
 
-Open the Mozaic citation. The page states both halves of the mechanism:
+The citation should open a Mozaic passage. The page states both halves:
 
 - "Seagate's choice of a chemically-ordered, granular iron-platinum (FePt) alloy is critical. Its high magnetic anisotropy provides the stability needed for recorded bits…" Chunk `26f03cb8-f1d2-4858-8d2d-e023d0b528ec`.
 - The write uses a laser "by raising the temperature to over 800º Fahrenheit in less than two nanoseconds." Chunk `465191e8-3efa-460d-9a0e-e640f238bc9a`.
 
-The media's anisotropy is what keeps a small bit stable. The laser heats that spot so the head can change it. The Seagate overview describes the same heating step in chunk `ea8a5820-0789-471c-9e5e-ff09e178a3c1`: a small laser diode heats a tiny spot so the head can flip one bit.
+Retrieval has done its job when those chunks are the ones attached. The summary is faithful when anisotropy is what holds the bit and the laser is what heats the spot so the head can change it. The Seagate overview describes that heating step in chunk `ea8a5820-0789-471c-9e5e-ff09e178a3c1`. A summary that makes the laser the source of stability still has a real citation. The passage and the conclusion disagree. Lattice requires the model to use the retrieved sources. It does not check that the conclusion preserved their meaning.
 
-The citation opens the passage that was retrieved. The summary is faithful when it keeps that order: anisotropy holds the bit, heat lowers the barrier to writing. A summary that makes the laser the source of stability has the passage and has reversed it.
+## Where the index stops
 
-## Where the corpus stops
-
-Submit a second Answer question:
+Submit:
 
 ```text
 What lubricant formulation and coating thickness does Seagate use in its commercial HAMR drives? Answer only from the retrieved sources.
 ```
 
-The Seagate pages in this index do not state a commercial lubricant formulation or a production overcoat thickness. An answer that stops there is inside the corpus.
+The Seagate pages in this index do not state a commercial lubricant formulation or a production overcoat thickness.
 
 Shekhar et al. do state a thickness. Chunk `d82180a7-17ef-4705-ab42-b1698691fa10` (the same sentence is in `3b7c23b7-e462-4386-92ac-06dd52a55612`):
 
 > The PFPE film is deposited at a thickness of 1–2 nm over the diamond-like carbon (DLC) overcoat of disk surfaces using a dip-coating technique.
 
-That sentence describes an experimental film in an academic paper. The paper does not identify the film as the Mozaic product. An answer that quotes 1–2 nm and keeps it inside Shekhar has retrieved a real result and has kept its scope. An answer that assigns that thickness to Seagate has retrieved the same sentence and changed what it is evidence of. The citation still opens. The conclusion has left the passage.
+That sentence is an experimental film in an academic paper. The paper does not identify it as Mozaic. An answer can cite this chunk and still treat the thickness as Seagate's commercial specification. The citation is valid. The attribution is not. This is the failure mode the grounding instruction does not, by itself, prevent.
 
 ## Forces on PFPE lubricant
 
-The deeper question is the saved team run in **History**, task `f7cd7052-d121-439f-8fab-f706136acfff` (2026-12-02). History lists tasks for the API process that produced them. The durable copy is `data/checkpoints/f7cd7052-d121-439f-8fab-f706136acfff.json`, which is gitignored. The text below is that run.
-
-The task:
+History task `f7cd7052-d121-439f-8fab-f706136acfff`, or `data/checkpoints/f7cd7052-d121-439f-8fab-f706136acfff.json` when History is empty. Saved 2026-12-02.
 
 ```text
 What three forces act on PFPE lubricant in a HAMR air bearing, and which force do the authors treat as negligible? Use only the corpus. Name the forces. Do not include code.
@@ -115,78 +148,73 @@ What three forces act on PFPE lubricant in a HAMR air bearing, and which force d
 
 The checkpoint stores the task with a `Research:` prefix. The question is the one above.
 
-The draft quotes Tom, Cheng, and Bogy, Tribology Letters, 2024:
+This question is small enough for direct retrieval. The answer is one abstract. That is why it is useful. The correct terms are known, so the research note, the draft, and the review can be compared with the passage. It is an evidence-fidelity check. It is not evidence that a multi-agent loop is required, or that it answers better than a single retrieval call.
+
+The Haiku draft quotes Tom, Cheng, and Bogy, Tribology Letters, 2024:
 
 - "The collisions with the air bearing induce three forces—drag, thermophoresis, and lift." Chunk `9500ea8f-7c72-4413-9ae0-2d32a629b75a`, the abstract.
 - "Of these, we find that lift forces are negligible." Same chunk.
 - Section 2.2: "the drag and thermophoretic force can be comparable, whereas the lift force is virtually zero. Therefore, we ignore the lift force for the remainder of this study." Chunk `da1927a3-d58e-46cb-8843-ad98b387e3ec`.
 
-The draft also records what those passages leave out. They name the forces and do not define them. Table 2, which would carry the magnitudes, was not in the retrieved set, so "negligible" has no numbers here. "Can be comparable" has no operating condition attached. A van der Waals mention in chunk `ac7d1b33-91b5-4453-994b-ed3837fa59a3` stays out of the three-force list.
+The draft also records the limits of those passages. They name the forces and do not define them. Table 2 was not retrieved, so "negligible" has no magnitudes here. "Can be comparable" has no operating point. A van der Waals mention in chunk `ac7d1b33-91b5-4453-994b-ed3837fa59a3` stays out of the three-force list.
 
-The reviewer approved. Its reason was that the names match the quoted abstract and the gaps are marked rather than filled in. On this path that approval is the review model's JSON verdict. The deterministic checks, which look for a filename, a citation id, and a fenced code sample, apply to implementation briefs. This task asked for no code, so those checks were not the gate.
+The reviewer approved, because the names match the quoted abstract and the gaps are marked. On the Haiku research note, "thermophoresis" appears at character 172 of 3,464, inside the 1,000 characters the reviewer sees. The approval is that model's verdict on the note and the draft. `_check_brief`, which looks for a filename, a citation id, and a fenced code sample, applies to implementation briefs. This task asked for no code.
 
-## Three runs on the same index
+The value Team is built for is the next kind of task: several sources, a written deliverable, a revision when the draft is incomplete, and the note, draft, and verdict kept. The force run is the control case where the right wording is already known.
 
-Three saved runs, from preparation. They are a case study of this corpus, not a scored benchmark.
+## Three runs
 
-| Run | Result |
-| --- | --- |
-| Haiku, force question. `f7cd7052-d121-439f-8fab-f706136acfff` | Quoted drag, thermophoresis, and lift, cited the Tom chunks, and the reviewer approved. |
-| Llama 3.2, same question, same index. `c2cddb48-38b5-41df-a98b-436ed7130086` | Named pressure gradient, centrifugal, and viscous force, and treated viscous force as negligible. The reviewer approved. The Tom abstract was in the retrieved set. |
-| Haiku, broader comparison. `ad999905-40cb-4b06-9e1c-3d16e82d174f` | The question also asked for the graphene-versus-carbon-overcoat thickness, and for what neither paper establishes about Seagate's commercial lubricant or production coating. Retrieval did not surface the Tom paper. The draft recorded that the three forces were absent from the retrieved material, then ended before that section and the Seagate gap. The reviewer rejected twice. One issue was an unsourced "COF ~0.15". After two rejections the incomplete draft was returned with those notes. |
+Preparation runs on this index. They are not a benchmark. They do not show that Haiku is better in general, or that Team improves answer quality over Answer.
 
-The three runs separate three layers. Retrieval missed a paper the index already contained. Generation renamed forces that were sitting in the retrieved abstract. Review approved that rename, and on the broader draft rejected an unsourced number and a missing section. The rejection was the review model reading the draft. There is no comparator in this path that extracts a number from the prose and matches it to a table.
+| Layer | What happened | What would address it |
+| --- | --- | --- |
+| Retrieval | The broader question missed the Tom paper. Task `ad999905-40cb-4b06-9e1c-3d16e82d174f`. | Decompose a multi-part question and check that each part has a retrieved passage. |
+| Generation | Llama 3.2 renamed the forces after the Tom abstract had been retrieved. Task `c2cddb48-38b5-41df-a98b-436ed7130086`. | Keep a structured extract of the passage terms, and choose the model against that extract. |
+| Verification | The reviewer approved the renamed forces. | Compare the claim's terms with the cited passage, rather than judging the research note alone. |
+| Completion | After two revisions the broader draft still ended before the force section and the Seagate gap. The task was then completed with those issues attached. | A completion check for required sections, and a revision step that can extend an unfinished draft. |
 
-The broader draft did carry part of the graphene paper before it was cut off: Dwivedi et al. state a 2.7 nm carbon-overcoat baseline and a theoretical thickness ratio of about 8–9× for one graphene layer. Those figures belong to the passages that were retrieved for that run.
+**Retrieval.** The broader task asked for the graphene-versus-carbon-overcoat comparison and for Tom's three forces, then for what neither paper establishes about Seagate's commercial lubricant or production coating. The saved plan is one research step. Its query is that whole question. The eight retrieved passages are seven chunks of Dwivedi et al. and one chunk of Shekhar et al. The Tom paper is not among them. The draft says the three forces are not in the retrieved material, which matches that set, and then ends before the force section and the Seagate statement. The reviewer rejected twice. One issue was an unsourced "COF ~0.15". The graphene portion that was retrieved does include a 2.7 nm carbon-overcoat baseline and a theoretical thickness ratio of about 8–9× for one graphene layer.
 
-The same runs point at the next checks:
+The checkpoint does not keep the planner's original JSON, so there is no stored multi-step plan to inspect for this run. The executed path is the consolidated one. `OrchestratorAgent.execute` replaces a plan that contains more than one research step with `_research_then_write`, one query for the whole task. The comment on that rule records why it was added: separate research passes were summarizing the same chunks and dropping the terms. The tradeoff is the run above. The force question on its own retrieves the Tom abstract. Folded into one embedding with the graphene question, that abstract was not in the top eight.
 
-- A long question is embedded once. A question that names two papers needs the second paper in the retrieved set, which means a second query or a split.
-- The writer receives the full retrieved passage. Llama 3.2 still renamed the forces. The missing check is whether the claim's terms occur in the cited chunk.
-- `lattice eval` records keyword recall and whether a citation id exists. An id confirms the chunk was stored. Comparing the sentence to the passage is a different check.
+**Generation.** On the Llama force run, retrieval stored Tom excerpts that contain "thermophoresis". The research note does not. It is 615 characters and states pressure gradient, viscous force, and centrifugal force, with viscous force negligible. It contains no "drag", "thermophoresis", "lift", or the Tom chunk id. The draft leads with those renamed forces, attributes them to Seagate, and also says the authors find lift negligible. The passage terms and the generated terms both appear, and the generated list is the one the note treats as the finding.
 
-The force brief above is the result to walk through. The Llama draft and the truncated comparison are the record of those two failures. Their checkpoint paths are in the run record.
+**Verification.** The reviewer approved that draft. Its reason is that the document matches the source research. The source research it received is the 615-character note. The 1,000-character cut did not remove the abstract: the abstract was never written into the note. The Tom excerpts sit on the artifact metadata, and `execute` appends those excerpts only when the task is an implementation brief. This one was not. The reviewer failed with the renamed note in the window, not because the window clipped a correct quotation.
+
+**Completion.** `review_node` increments `revision_count` on each rejection. At 2 it marks the write step complete and appends the unresolved issues to the task errors. That is the broader run's ending state: an unfinished draft, delivered with the review attached.
 
 ## Implementation
 
-### Retrieval
+### Answer prompt
 
-`packages/core/lattice/retrieval/vector_store.py`, `VectorStore.search`. Chroma returns a cosine distance, and similarity is `1 - distance`. `get_chunks` loads a stored chunk by id.
+`packages/api/lattice_api/chat.py`, `_prepare_answer` and `build_chat_answer`. Chunks at or above similarity 0.15 are sent in full and numbered. `_graph_hits` adds matching entity names beside them. The prompt tells the model to answer from those sources and to say when they do not contain the answer. Earlier turns are labeled as conversation. The FePt citations and the Shekhar thickness citation are this assembly. Nothing here compares the finished sentence with the chunk.
 
-`packages/api/lattice_api/chat.py`, `build_chat_answer` and `_prepare_answer`. Answer keeps chunks at or above similarity 0.15, sends the full chunk text, and numbers each source. `_graph_hits` adds matching entity names beside those passages. The prompt tells the model to answer from the numbered sources and to say when they do not contain the answer. Earlier turns in the thread are labeled as conversation.
+### Search
 
-`packages/core/lattice/ingestion/chunker.py` sets `max_tokens` to 512 and `overlap_tokens` to 50. That is the unit in the index.
+`packages/core/lattice/retrieval/vector_store.py`, `search` and `get_chunks`. Chroma returns a cosine distance. Similarity is `1 - distance`. `get_chunks` loads a chunk by id. The force question's Tom excerpts and the broader question's Dwivedi-and-Shekhar set are two calls to `search` with different query text.
 
 ### Orchestration
 
-`packages/core/lattice/agents/orchestrator.py`, `OrchestratorAgent.execute`. The planner returns JSON subtasks. A plan with more than one research step is replaced by `_research_then_write`: one research step, then one write step. The reviewer is not a planned subtask. `review_node` runs after the draft. Approval completes the write step. Rejection increments `revision_count`. At `max_revisions` (2) the latest draft is delivered and the unresolved issues are appended to the task errors. That is the state of the broader comparison.
+`packages/core/lattice/agents/orchestrator.py`, `execute` and `review_node`. `execute` is the consolidation to one research step, which is the query that missed the Tom paper. `review_node` is the loop that approved the Haiku force draft, approved the Llama rename, and after two rejections delivered the unfinished comparison. The graph returns from review to prepare, so a rejection can produce another draft until the budget is spent.
 
 ### Review
 
-`packages/core/lattice/agents/reviewer.py`, `ReviewerAgent.execute`. For these literature tasks the verdict is one model call. The prompt requires JSON with a boolean `approved`. `_parse_verdict` stores `approved: false` when that field is missing or not a boolean. The model sees the draft and the first 1,000 characters of each research artifact.
+`packages/core/lattice/agents/reviewer.py`, `execute`, `_parse_verdict`, and `_check_brief`. `execute` builds the prompt from the full draft and `research.content[:1000]`. `_parse_verdict` stores `approved: false` when the boolean is missing. `_check_brief` is the deterministic gate, and `implementation_brief` in `researcher.py` turns it on only when the task asks for both a proof-of-concept and a briefing. The HAMR tasks never entered it. The Llama approval is `_parse_verdict` on a note that had already dropped the abstract's terms.
 
-`_check_brief` checks for a real filename plus its citation id, a fenced code example, and valid Python syntax via `ast.parse`. `implementation_brief` in `researcher.py` enables that gate when the task asks for both a proof-of-concept and a briefing. The HAMR tasks ask for no code, so the Llama approval and the comparison rejection are the same JSON judgment on two different drafts. A citation can be a real chunk id while the sentence no longer says what that chunk said. This path does not compare the force names.
+### Chunks
 
-`packages/core/lattice/agents/researcher.py`, `_graph_structure`, is where the team path adds up to four matching entities and their edges. On this corpus those edges are the heading links described above.
+`packages/core/lattice/ingestion/chunker.py`, `ChunkConfig`. `max_tokens` 512, `overlap_tokens` 50, `min_chunk_tokens` 50, encoding `cl100k_base`. The Tom abstract and the Section 2.2 paragraph are chunks from that configuration. The abstract chunk is `9500ea8f-7c72-4413-9ae0-2d32a629b75a`.
 
-## What the run shows
+### Graph context
 
-The index is built once. Each question receives the passages retrieval selects, and the draft keeps the chunk ids. Research, the draft, and the verdict are separate artifacts. Haiku is the model in this configuration. Llama 3.2, on the same index, renamed the forces, and the review approved the rename. The broader Haiku question missed the Tom paper, and the review rejected the incomplete draft.
+`packages/core/lattice/agents/researcher.py`, `_graph_structure`. Up to four entity-name matches, three edges each, plus the chunk those entities were extracted from. On both force runs the stored graph lines are the two Seagate heading links. On the broader run the graph list is empty. The force names were not looked up here.
 
-The follow-on work is the set those runs already named: cover every part of a multi-part question, carry the passage through to the draft, and compare the claim's words to that passage.
+## What the infrastructure is for
 
-Write-back to a file, GitHub, or the knowledge graph is a library. The task path in this walkthrough stores the artifacts and does not call that library.
+Claude is the generator in this configuration. Other document tools also answer from uploaded files and show sources. The part Lattice owns is the pipeline around that generator: which documents are indexed, how they are chunked, which passages are sent, which model reads them, and the research note, draft, and verdict saved separately. A wrong answer can be traced to retrieval, generation, or review, which is what the three runs do. Retrieval, the review check, and later engineering tools are code in this repository, so the pipeline can be changed for a particular R&D workflow. Persistent index, inspectable passages, and stage-by-stage artifacts are the properties that remain when the generator is already a strong model.
 
-## Run record
+## Where this leaves the work
 
-| Item | Where |
-| --- | --- |
-| Answer prompt assembly | `packages/api/lattice_api/chat.py` — `build_chat_answer`, `_prepare_answer` |
-| Chunk scoring | `packages/core/lattice/retrieval/vector_store.py` — `search`, `get_chunks` |
-| One research pass, then review | `packages/core/lattice/agents/orchestrator.py` — `execute`, `review_node` |
-| Review verdict | `packages/core/lattice/agents/reviewer.py` — `execute`, `_check_brief` |
-| Graph context on the team path | `packages/core/lattice/agents/researcher.py` — `_graph_structure` |
-| Corpus list | `~/Desktop/hamr_corpus/SOURCES.md` |
-| Haiku force run | History `f7cd7052-d121-439f-8fab-f706136acfff`, or `data/checkpoints/f7cd7052-d121-439f-8fab-f706136acfff.json` |
-| Llama rename, approved | `data/checkpoints/c2cddb48-38b5-41df-a98b-436ed7130086.json` |
-| Broader run, rejected | `data/checkpoints/ad999905-40cb-4b06-9e1c-3d16e82d174f.json` |
+The index makes a chosen body of technical material reusable across questions. Citations and the saved note make it possible to separate a documented finding from an interpretation the passage does not support. Retrieval, generation, and verification failed in different runs, and the unfinished draft is a fourth gap: the workflow can complete while a required section is still missing.
+
+Structured measurements, deterministic calculations, and predictive-model outputs are the natural next evidence to attach. They would be computed outside the generator and checked against the tool result. That path is not in this repository.
