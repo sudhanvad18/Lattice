@@ -49,17 +49,15 @@ Have these open before the code section: `packages/api/lattice_api/chat.py`, `pa
 
 ## The problem
 
-Three things make generative models difficult to use on engineering evidence.
+One of the challenges with applying generative AI to engineering research is that relevant technical knowledge is often fragmented across research papers, internal reports, documentation, and previous investigations.
 
-The evidence is fragmented. A single question draws on papers, product pages, and earlier investigations, and those sources do not share a scope. An experimental film thickness and a product page can both be "about lubricant" and still not be evidence of the same fact.
+Although a language model can generate a convincing technical explanation, it can be difficult to establish whether its conclusions are actually supported by the organization's available evidence. A chat answer also leaves no intermediate record. The retrieved passage, the research note, the draft, and the review are not separate artifacts, so a wrong conclusion has no stage to inspect.
 
-A fluent conclusion is hard to verify. The model can retrieve a real paper and still attach that paper's result to the wrong product, or rename a force the abstract stated in plain language.
+That matters particularly in reliability engineering. If an AI system introduces an unsupported failure mechanism, or incorrectly attributes an experimental finding to a commercial product, that can influence the direction of subsequent investigations. An academic film thickness treated as a manufacturing specification is the same kind of error. Both can decide which experiment runs next.
 
-The intermediate work is usually invisible. A chat answer does not leave the retrieved passage, the research note, the draft, and the review as separate artifacts. When the answer is wrong, there is no stage to inspect.
+I built Lattice to explore how AI-assisted technical investigations can be more persistent, traceable, and controllable. It maintains a reusable knowledge base over a selected corpus, supports direct evidence-grounded questions, and provides a multi-stage research workflow for more complex investigations. The model stays a replaceable component of that workflow.
 
-In R&D that last step has a cost beyond the sentence. An unsupported failure mechanism, or an experimental result treated as a commercial specification, can decide which experiment is run next and which reliability question is pursued.
-
-The index, the retrieval, the citations, and the saved research trail are the response to those three problems. The model remains replaceable.
+For this demonstration, Lattice is applied to eight public HAMR documents, including research on protective coatings, lubricant behavior, and head-media interface reliability.
 
 ## How this run is put together
 
@@ -211,7 +209,11 @@ The checkpoint does not keep the planner's original JSON, so there is no stored 
 
 ## What the infrastructure is for
 
-Claude is the generator in this configuration. Other document tools also answer from uploaded files and show sources. The part Lattice owns is the pipeline around that generator: which documents are indexed, how they are chunked, which passages are sent, which model reads them, and the research note, draft, and verdict saved separately. A wrong answer can be traced to retrieval, generation, or review, which is what the three runs do. Retrieval, the review check, and later engineering tools are code in this repository, so the pipeline can be changed for a particular R&D workflow. Persistent index, inspectable passages, and stage-by-stage artifacts are the properties that remain when the generator is already a strong model.
+Claude is the reasoning and generation component of this configuration. Lattice determines what evidence is available to the model, how that evidence is retrieved, how it is connected to generated conclusions, and how more complex research tasks are organized and reviewed.
+
+Those responsibilities are separate so a persistent technical knowledge base can be reused across investigations, and so a different model can be used without rebuilding that infrastructure. The same corpus ran on local Llama 3.2 and on Claude Haiku, which is what made it possible to see which errors came from retrieval, generation, or verification.
+
+For a specialized engineering team, the value of this infrastructure is the ability to customize and inspect those mechanisms. Document processing, retrieval, validation, and later engineering tools are code in this repository. Other document tools also answer from uploaded files and show sources. The distinction here is an inspectable pipeline, not a claim that those products lack a knowledge base, retrieval, or citations.
 
 ## Where this leaves the work
 
