@@ -103,7 +103,7 @@ async def _prepare_answer(
     """Retrieve full passages and prepare the common grounded prompt."""
 
     def _retrieve() -> tuple[list[Any], list[Any], dict[str, str]]:
-        chunks = list(kb.vector_search(message, top_k=6) or [])
+        chunks = list(kb.vector_search(message, top_k=12) or [])
         chunks = [c for c in chunks if getattr(c, "similarity", 1.0) >= _MIN_SIMILARITY]
         entities = _graph_hits(kb, message)
 

@@ -200,13 +200,19 @@ def test_anthropic_text_skips_a_leading_thinking_block():
 
 
 def test_newer_claude_models_omit_temperature():
-    from lattice.inference.provider import GenerationConfig, _anthropic_sampling
+    from lattice.inference.provider import (
+        GenerationConfig, _anthropic_output_controls, _anthropic_sampling,
+    )
 
     config = GenerationConfig(temperature=0.1)
     assert _anthropic_sampling("claude-haiku-5-5", config) == {}
     assert _anthropic_sampling("claude-sonnet-5-5", config) == {}
     assert _anthropic_sampling("claude-sonnet-4-6", config) == {}
     assert _anthropic_sampling("claude-sonnet-4-20250514", config) == {"temperature": 0.1}
+    assert _anthropic_output_controls("claude-haiku-5-5", config) == {
+        "thinking": {"type": "disabled"},
+    }
+    assert _anthropic_output_controls("claude-sonnet-4-20250514", config) == {"temperature": 0.1}
 
 
 @pytest.mark.asyncio

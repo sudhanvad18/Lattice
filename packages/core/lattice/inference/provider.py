@@ -238,6 +238,19 @@ def _anthropic_sampling(model: str, config: GenerationConfig) -> dict[str, float
     return {"temperature": config.temperature}
 
 
+def _anthropic_output_controls(model: str, config: GenerationConfig) -> dict[str, Any]:
+    """Sampling options for this model.
+
+    Newer Claude models spend the output budget on hidden reasoning first. With
+    the answer cap at a few hundred tokens, that reasoning can finish the
+    request before any visible text is produced.
+    """
+    sampling = _anthropic_sampling(model, config)
+    if sampling or "claude" not in model.casefold():
+        return sampling
+    return {"thinking": {"type": "disabled"}}
+
+
 class AnthropicProvider(LLMProvider):
     """Cloud inference via Anthropic's Claude API."""
 
@@ -256,7 +269,7 @@ class AnthropicProvider(LLMProvider):
             "model": self._model, "max_tokens": config.max_tokens,
             "messages": [{"role": m.role, "content": m.content}
                          for m in messages if m.role != "system"],
-            **_anthropic_sampling(self._model, config),
+            **_anthropic_output_controls(self._model, config),
         }
         system = next((m.content for m in reversed(messages) if m.role == "system"), None)
         if system:
@@ -287,7 +300,7 @@ class AnthropicProvider(LLMProvider):
             "model": self._model,
             "max_tokens": config.max_tokens,
             "messages": chat_messages,
-            **_anthropic_sampling(self._model, config),
+            **_anthropic_output_controls(self._model, config),
         }
         if system_msg:
             kwargs["system"] = system_msg
@@ -330,7 +343,7 @@ class AnthropicProvider(LLMProvider):
             "model": self._model,
             "max_tokens": config.max_tokens,
             "messages": chat_messages,
-            **_anthropic_sampling(self._model, config),
+            **_anthropic_output_controls(self._model, config),
         }
         if system_msg:
             kwargs["system"] = system_msg
